@@ -1,0 +1,19 @@
+/* Gestão de arquivos (fileops.js). Usa só os tokens de cor do styles.css. */
+.fo-menu { position: fixed; z-index: 50; min-width: 200px; padding: 5px; border-radius: 12px; background: var(--card); box-shadow: 0 0 0 1px var(--line), 0 16px 40px rgba(0,0,0,.3);  }
+.fo-menu button { display: flex; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border-radius: 7px; font-size: 13px; }
+.fo-menu button:hover { background: var(--accent); color: #fff; }
+.fo-menu button.danger { color: var(--del); }
+.fo-menu button.danger:hover { background: var(--del); color: #fff; }
+.fo-menu kbd { margin-left: auto; padding-left: 16px; color: inherit; opacity: .6; }
+.fo-menu hr { border: 0; height: 1px; background: var(--line); margin: 4px 6px; }
+
+.fo-ask { position: fixed; z-index: 50; width: 230px; padding: 6px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 1px var(--accent), 0 12px 30px rgba(0,0,0,.3); display: grid; gap: 3px; }
+.fo-ask input { border: 0; outline: 0; background: var(--code-bg); border-radius: 7px; padding: 6px 8px; font: 12.5px var(--mono); color: var(--fg); }
+.fo-ask small { color: var(--fg-3); font: 10.5px var(--mono); padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.row[draggable] { -webkit-user-drag: element; }
+.fo-drop, .row.fo-drop { background: var(--add-bg) !important; box-shadow: inset 0 0 0 1px var(--accent); border-radius: 7px; }
+
+.fo-body { height: 100%; min-height: 0; display: flex; border-radius: 10px; background: var(--code-bg); overflow: hidden; }
+.fo-gutter { margin: 0; padding: 12px 12px 12px 16px; overflow: hidden; text-align: right; color: var(--fg-3); font: 12.5px/1.6 var(--mono); user-select: none; opacity: .7; }
+.fo-body textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent; padding: 12px 16px 12px 4px; color: var(--fg); font: 12.5px/1.6 var(--mono); tab-size: 2; white-space: pre; overflow: auto; user-select: text; }

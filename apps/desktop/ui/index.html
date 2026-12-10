@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Senhor Sapo Code</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="fileops.css">
 </head>
 <body data-view="none" data-agent="sleeping">
 <div class="app">
@@ -35,10 +36,11 @@
   <main class="center">
     <header class="topbar" data-tauri-drag-region></header>
 
-    <!-- Painel contextual no centro: Decision, arquivo e o mapa completo (sob demanda). -->
+    <!-- Modal flutuante no centro: Decision, arquivo (editor) e o mapa completo. -->
     <section class="panel" id="panel">
       <header class="panel-head">
-        <strong id="panel-title"></strong><span class="stat" id="file-stat"></span>
+        <strong id="panel-title"></strong><span class="stat" id="file-stat"></span><span class="file-state" id="file-state"></span>
+        <button class="btn ghost press hidden" id="file-preview">Prévia</button>
         <button class="btn ghost press hidden" id="file-map">Ver no mapa</button>
         <button class="icon-btn press" id="panel-close" title="Fechar (Esc)"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
       </header>
@@ -68,7 +70,7 @@
       </div>
       </section>
     </section>
-    <div class="splitter" id="splitter" title="Arraste para redimensionar"></div>
+    <div class="scrim" id="scrim"></div>
 
     <section class="convo" id="convo">
       <div class="convo-list" id="convo-list"></div>
@@ -119,5 +121,6 @@
 <div class="tooltip glass" id="tip"></div>
 <input type="file" id="mascot-file" accept="image/*" hidden>
 <script type="module" src="app.js"></script>
+<script type="module" src="fileops.js"></script>
 </body>
 </html>

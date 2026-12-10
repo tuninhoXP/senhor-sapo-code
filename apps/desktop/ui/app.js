@@ -61,7 +61,11 @@ function go(view, manual = true) {
   document.body.dataset.view = view; render('panel');
   if (view === 'architecture') { if (!S.arch) archSync(); render('arch'); }
 }
-function closePanel() { S.dismissed = S.agent === 'working'; go('none'); }
+function closePanel() {
+  if (S.view === 'file' && window.sapoEditor?.path && !window.sapoEditor.release()) return;
+  S.dismissed = S.agent === 'working'; go('none');
+}
+$('#scrim').onclick = closePanel;
 $('#panel-close').onclick = closePanel;
 $('#open-arch').onclick = $('#open-map').onclick = () => go(S.view === 'architecture' ? 'none' : 'architecture');
 addEventListener('keydown', e => {
@@ -95,6 +99,7 @@ async function openProject(path) {
       files: new Map(), turn: newTurn(), todos: [], decisions: [], msgs: [] });
     Ga.fitted = false;
     store.set('last-project', p.root);
+    if (S.effort) invoke('agent_control', { requestId: 'effort-init', request: { subtype: 'sapo_set_effort', effort: S.effort } }).catch(() => {});
     $('#pname').textContent = p.name;
     $('#convo-list').replaceChildren(); $('#convo').classList.remove('has'); live = null; botBody = null;
     render('tree', 'git', 'stack', 'building', 'decision', 'panel', 'convo');
@@ -175,7 +180,7 @@ listen('fs', ({ paths, git }) => {
   S.git = git; render('git');
   const known = new Set(S.tree.map(e => e.path));
   if (paths.some(p => p.path.startsWith('.sapo/'))) archLoad();
-  if (S.file && paths.some(p => p.path === S.file)) openFile(S.file, true);
+  if (S.file && paths.some(p => p.path === S.file)) IMG.test(S.file) || !window.sapoEditor ? openFile(S.file, true) : window.sapoEditor.reload(S.file);
   const structural = paths.some(p => !p.path.startsWith('.sapo/') && (!p.exists || (p.path && !known.has(p.path)) || p.path === ''));
   if (structural) refreshTree(); // a arquitetura só é recalculada no fim de cada resposta
 });
@@ -557,7 +562,7 @@ class GraphView {
   }
 }
 
-const Ga = new GraphView($('#g-arch'), { editable: true });
+const Ga = new GraphView($('#g-arch'), { editable: false });
 $('#fit').onclick = () => Ga.fit();
 Ga.onMove = (id, p) => invoke('arch_patch', { patches: [{ id, x: p.x, y: p.y }] }).then(a => { S.arch = a; }).catch(e => toast(String(e)));
 Ga.onSelect = (id, el) => id ? showCard(id, el) : hideCard();
@@ -660,8 +665,7 @@ function showCard(id, el) {
   const card = $('#ncard');
   card.innerHTML = `
     <div><h3>${esc(b.name)}</h3><div class="meta"><span class="tag">${esc(KIND[b.kind] || b.kind)}</span><span class="tag ${b.status}">${esc(STATUS[b.status] || b.status)}</span><span>${esc(sys ? b.members.length + (b.members.length > 1 ? ' blocos' : ' bloco') : b.id)}</span></div></div>
-    ${sys ? '' : `<div><h4>Responsabilidade</h4><textarea id="resp" placeholder="Qual é o papel deste bloco no sistema?">${esc(b.responsibility)}</textarea>
-      ${b.responsibility ? '' : '<button class="btn ghost press" id="describe" style="padding:4px 8px;font-size:12px">Descrever com o agente</button>'}</div>`}
+    ${sys ? '' : `<div><h4>Responsabilidade</h4>${b.responsibility ? `<p class="resp">${esc(b.responsibility)}</p>` : '<button class="btn ghost press" id="describe" style="padding:4px 8px;font-size:12px">Descrever com o agente</button>'}</div>`}
     ${b.tech.length ? `<div><h4>Stack</h4><div class="logos">${b.tech.map(t => `<span><span class="ico" style="--m:url(icons/${t}.svg);background:${COLORS[t] || 'var(--fg-2)'}"></span>${esc(t)}</span>`).join('')}</div></div>` : ''}
     ${uses.filter(x => !isExt(x)).length ? `<div><h4>Usa</h4><div class="links">${btns(uses.filter(x => !isExt(x)))}</div></div>` : ''}
     ${uses.filter(isExt).length ? `<div><h4>Serviços externos</h4><div class="links">${btns(uses.filter(isExt))}</div></div>` : ''}
@@ -682,8 +686,6 @@ function showCard(id, el) {
     const row = document.querySelector(`.ab[data-id="${CSS.escape(x.dataset.go)}"]`);
     if (S.view === 'architecture' && Ga.nodes.has(x.dataset.go)) Ga.select(x.dataset.go); else showCard(x.dataset.go, row);
   });
-  const resp = card.querySelector('#resp');
-  if (resp) resp.onchange = () => invoke('arch_patch', { patches: [{ id, responsibility: resp.value }] }).then(a => S.arch = a);
   const d = card.querySelector('#describe');
   if (d) d.onclick = () => { hideCard(); send(`Leia os arquivos do bloco "${b.name}" (${b.files.slice(0, 12).join(', ')}) e escreva em .sapo/architecture.json, só no campo "responsibility" do bloco com id "${b.id}", uma frase curta sobre o papel dele no sistema. Não altere mais nada.`); };
   card.querySelectorAll('[data-review]').forEach(x => x.onclick = async () => { S.arch = await invoke('arch_patch', { patches: [{ id, review: x.dataset.review }] }); hideCard(); render('arch'); });
@@ -786,18 +788,43 @@ R.model = () => {
   // Antes do primeiro turno o claude ainda não disse o modelo: mostra o padrão da conta.
   const m = S.models.find(m => m.resolvedModel === S.modelId || m.value === S.model) || (!S.modelId && S.models.find(m => m.value === 'default'));
   $('#mname').textContent = m ? m.displayName.replace(/\s*\(.*\)/, '') : (S.modelId || 'modelo').replace(/^claude-/, '');
+  if (S.effort) $('#mname').textContent += ` · ${EFFORT[S.effort] || S.effort}`;
 };
+// Seletor de modelo no estilo do Claude: principais primeiro, esforço, "mais modelos".
+const FAMILIES = ['Opus', 'Fable', 'Sonnet', 'Haiku'];
+const EFFORT = { low: 'Baixo', medium: 'Médio', high: 'Alto', xhigh: 'Muito alto', max: 'Máximo' };
+S.effort = store.get('effort') || null;
+let showAll = false;
 $('#model').onclick = () => {
   const pop = $('#models');
   if (!pop.classList.contains('hidden')) return pop.classList.add('hidden');
   if (!S.models.length) return toast('Os modelos aparecem quando o agente acordar');
-  pop.innerHTML = S.models.map(m => `<button class="press${m.resolvedModel === S.modelId ? ' on' : ''}" data-v="${esc(m.value)}">${esc(m.displayName)}<small>${esc(m.description || '')}</small></button>`).join('');
-  pop.classList.remove('hidden');
-  pop.querySelectorAll('button').forEach(b => b.onclick = () => {
+  showAll = false; drawModels(); pop.classList.remove('hidden');
+};
+function drawModels() {
+  const pop = $('#models'), list = S.models.filter(m => m.value !== 'default');
+  const def = S.models.find(m => m.value === 'default')?.resolvedModel;
+  const fam = m => FAMILIES.find(f => m.displayName.startsWith(f));
+  const primary = FAMILIES.map(f => list.find(m => fam(m) === f)).filter(Boolean);
+  const rest = list.filter(m => !primary.includes(m));
+  const cur = S.models.find(m => m.resolvedModel === S.modelId || m.value === S.model);
+  const levels = (cur || primary[0])?.supportedEffortLevels || Object.keys(EFFORT);
+  const row = m => `<button class="mrow" data-v="${esc(m.value)}"><span>${esc(m.displayName)}</span>${m.resolvedModel === def ? '<span class="badge-def">Padrão</span>' : ''}${m.resolvedModel === S.modelId ? '<span class="check">✓</span>' : ''}</button>`;
+  pop.innerHTML = primary.map(row).join('') +
+    `<hr><div class="mrow effort"><span>Esforço</span><select id="effort">${['', ...levels].map(l => `<option value="${l}"${(S.effort || '') === l ? ' selected' : ''}>${l ? EFFORT[l] || l : 'Padrão'}</option>`).join('')}</select></div>` +
+    (rest.length ? `<hr><button class="mrow more" id="more-models"><span>Mais modelos</span><span>${showAll ? '⌄' : '›'}</span></button>` : '') +
+    (showAll ? `<div class="mmore">${rest.map(row).join('')}</div>` : '');
+  pop.querySelectorAll('.mrow[data-v]').forEach(b => b.onclick = () => {
     S.model = b.dataset.v; pop.classList.add('hidden');
     invoke('agent_control', { requestId: 'model-' + Date.now(), request: { subtype: 'set_model', model: b.dataset.v } }).catch(e => toast(String(e)));
   });
-};
+  const more = pop.querySelector('#more-models'); if (more) more.onclick = () => { showAll = !showAll; drawModels(); };
+  pop.querySelector('#effort').onchange = e => {
+    S.effort = e.target.value || null; store.set('effort', S.effort || '');
+    invoke('agent_control', { requestId: 'effort-' + Date.now(), request: { subtype: 'sapo_set_effort', effort: S.effort } })
+      .then(() => toast(S.agent === 'working' ? 'O esforço vale a partir do próximo pedido' : `Esforço: ${EFFORT[S.effort] || 'padrão'}`)).catch(e => toast(String(e)));
+  };
+}
 
 let pIndex = 0, pItems = [];
 function openPalette(filter) {
@@ -824,8 +851,11 @@ $('#pq').addEventListener('keydown', e => {
   if (e.key === 'Enter') runCommand(pItems[pIndex]);
 });
 document.querySelectorAll('.shortcuts [data-filter]').forEach(b => b.onclick = () => openPalette(b.dataset.filter));
-function closeOverlays() { ['#palette', '#sheet', '#models'].forEach(s => $(s).classList.add('hidden')); }
-addEventListener('pointerdown', e => { if (!e.target.closest('#palette, #sheet, #models, #model, .shortcuts, #actions')) closeOverlays(); });
+function closeOverlays() { ['#palette', '#sheet', '#models'].forEach(s => $(s).classList.add('hidden')); hideCard(); }
+addEventListener('pointerdown', e => {
+  if (!e.target.closest('#palette, #sheet, #models, #model, .shortcuts, #actions')) closeOverlays();
+  if (!e.target.closest('#ncard, .ab, #g-arch .b')) hideCard();
+});
 
 // ---------- conversa (sempre visível, incremental: nada é redesenhado) ----------
 function inline(t) {
@@ -865,18 +895,6 @@ document.addEventListener('click', e => { const a = e.target.closest('a[data-ext
 
 const convo = $('#convo'), clist = $('#convo-list');
 R.convo = () => { $('#convo-empty').textContent = !S.root ? 'Abra um projeto para começar.' : 'Como posso ajudar no seu projeto?'; };
-// Divisória entre o painel e a conversa: arraste para dividir o espaço (fica salvo).
-(() => {
-  const panel = $('#panel'), saved = +store.get('panel-h');
-  if (saved) panel.style.setProperty('--panel-h', saved + 'px');
-  const sp = $('#splitter'); let start = null;
-  sp.addEventListener('pointerdown', e => { start = { y: e.clientY, h: panel.getBoundingClientRect().height }; try { sp.setPointerCapture(e.pointerId); } catch {} sp.classList.add('drag'); document.body.classList.add('resizing'); });
-  sp.addEventListener('pointermove', e => {
-    if (!start) return;
-    panel.style.setProperty('--panel-h', Math.round(Math.min(innerHeight * .75, Math.max(160, start.h + e.clientY - start.y))) + 'px');
-  });
-  sp.addEventListener('pointerup', () => { if (!start) return; start = null; sp.classList.remove('drag'); document.body.classList.remove('resizing'); store.set('panel-h', Math.round(panel.getBoundingClientRect().height)); });
-})();
 const nearBottom = () => clist.scrollHeight - clist.scrollTop - clist.clientHeight < 60;
 function stick(force) { if (force || stick.auto) clist.scrollTop = clist.scrollHeight; }
 clist.addEventListener('scroll', () => stick.auto = nearBottom(), { passive: true });
@@ -941,33 +959,39 @@ function endLive() { if (live) { live.el.className = 'm-text'; live.el.innerHTML
 
 // ---------- visualizador de arquivos ----------
 const IMG = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i, MD = /\.(md|markdown|mdx)$/i;
-async function openFile(path, refresh = false) {
+async function openFile(path, isNew = false, refresh = false) {
+  if (S.view === 'file' && S.file !== path && window.sapoEditor?.path && !window.sapoEditor.release()) return;
   if (S.view !== 'file') { prevView = S.view; S.view = 'file'; document.body.dataset.view = 'file'; }
-  S.file = path;
+  S.file = path; S.preview = false;
   document.querySelector('.row.sel')?.classList.remove('sel'); rowEls.get(path)?.classList.add('sel');
   $('#panel-title').textContent = path; render('panel');
   const g = S.git?.files?.[path];
   $('#file-stat').innerHTML = g ? `${g.added ? `<span class="a">+${g.added}</span>` : ''}${g.deleted ? `<span class="d">−${g.deleted}</span>` : ''}` : '';
-  const body = $('#file-body'), keep = refresh ? body.scrollTop : 0;
-  if (!refresh) body.innerHTML = '<p class="muted">Carregando…</p>';
+  $('#file-preview').classList.toggle('hidden', !MD.test(path)); $('#file-preview').textContent = 'Prévia';
+  const body = $('#file-body');
   try {
     if (IMG.test(path)) {
       body.innerHTML = `<figure class="img-wrap"><img alt="${esc(path)}" src="${await invoke('read_image', { path })}"><figcaption></figcaption></figure>`;
       const img = body.querySelector('img'); img.onload = () => body.querySelector('figcaption').textContent = `${img.naturalWidth} × ${img.naturalHeight}px`;
-    }
-    else {
+    } else if (window.sapoEditor) {
+      await window.sapoEditor.open(path, body, isNew); // edita direto, como no VS Code
+      body.querySelector('.fo-body').hidden = false;
+    } else {
       const text = await invoke('read_file', { path });
-      if (S.file !== path) return;
-      if (MD.test(path)) body.innerHTML = `<article class="md">${md(text)}</article>`;
-      else {
-        const lines = text.split('\n'), n = Math.min(lines.length, 20000);
-        let gutter = ''; for (let k = 1; k <= n; k++) gutter += k + '\n';
-        body.innerHTML = `<div class="code"><pre class="gutter">${gutter}</pre><pre class="src"><code>${esc(lines.slice(0, n).join('\n'))}</code></pre></div>${lines.length > n ? `<p class="muted">Mostrando ${n} de ${lines.length} linhas.</p>` : ''}`;
-      }
+      body.innerHTML = `<pre class="src">${esc(text)}</pre>`;
     }
-    body.scrollTop = keep;
   } catch (e) { body.innerHTML = `<p class="empty">${esc(String(e))}</p>`; }
 }
+// Markdown: alterna entre editar e ver renderizado (o editor fica no lugar, só escondido).
+$('#file-preview').onclick = () => {
+  const body = $('#file-body'), ed = body.querySelector('.fo-body'); if (!ed) return;
+  S.preview = !S.preview;
+  $('#file-preview').textContent = S.preview ? 'Editar' : 'Prévia';
+  body.querySelector('.md')?.remove();
+  ed.hidden = S.preview;
+  if (S.preview) body.insertAdjacentHTML('beforeend', `<article class="md">${md(ed.querySelector('textarea').value)}</article>`);
+};
+window.sapo = { openFile: (p, isNew) => openFile(p, isNew), closePanel };
 $('#file-map').onclick = () => { const p = S.file; go('architecture'); setTimeout(() => focusFile(p), 300); };
 
 // ---------- git, servidor local e deploy ----------

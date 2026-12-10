@@ -310,6 +310,7 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
     let mut session: Option<Session> = None;
     let mut session_id: Option<String> = None;
     let mut model: Option<String> = None;
+    let mut effort: Option<String> = None;
     let mut pending: HashMap<String, PermissionRequest> = HashMap::new();
     let mut busy = false;
 
@@ -317,10 +318,23 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
         tokio::select! {
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break };
+                // Esforço só entra na abertura do claude: guarda e reinicia a sessão (o --resume mantém a conversa).
+                if let Cmd::Control(_, req) = &cmd {
+                    if req.get("subtype").and_then(Value::as_str) == Some("sapo_set_effort") {
+                        effort = req.get("effort").and_then(Value::as_str).map(str::to_owned);
+                        if !busy {
+                            if let Some(s) = session.take() { s.shutdown().await; }
+                            status(&app, "sleeping");
+                        }
+                        let _ = app.emit("agent", json!({"kind": "effort", "data": effort}));
+                        continue;
+                    }
+                }
                 if session.is_none() {
                     let mut cfg = SessionConfig::new(&root);
                     cfg.resume = session_id.clone();
                     cfg.model = model.clone();
+                    cfg.effort = effort.clone();
                     cfg.append_system_prompt = Some(DECISION_PROMPT.into());
                     status(&app, "starting");
                     match Session::spawn(&cfg).await {
@@ -502,6 +516,90 @@ fn open_url(url: String) -> Res<()> {
     Ok(())
 }
 
+// ---------- gestão de arquivos ----------
+
+/// Caminho relativo seguro dentro do projeto. Recusa absolutos, `..` e o próprio `.git`.
+fn inside(root: &Path, rel: &str) -> Res<PathBuf> {
+    let p = Path::new(rel);
+    if rel.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(format!("Caminho inválido: {rel}"));
+    }
+    if p.components().next().is_some_and(|c| c.as_os_str() == ".git") {
+        return Err("Não mexo dentro de .git".into());
+    }
+    let full = root.join(p);
+    // O pai precisa existir e continuar dentro do projeto (bloqueia symlinks para fora).
+    let parent = full.parent().ok_or("Caminho inválido")?;
+    let real_parent = parent.canonicalize().map_err(|_| format!("Pasta não existe: {}", parent.strip_prefix(root).unwrap_or(parent).display()))?;
+    if !real_parent.starts_with(root) {
+        return Err("Fora do projeto".into());
+    }
+    Ok(full)
+}
+
+/// FNV-1a 32 bits: o editor manda o hash do que leu; se o disco mudou desde então, recusa salvar.
+fn fnv(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c9dc5u32, |h, b| (h ^ *b as u32).wrapping_mul(0x01000193))
+}
+
+#[tauri::command]
+fn write_file(state: State<'_, AppState>, path: String, content: String, expected_hash: Option<u32>) -> Res<()> {
+    let r = root(&state)?;
+    let full = inside(&r, &path)?;
+    if let (Some(h), Ok(cur)) = (expected_hash, std::fs::read(&full)) {
+        if fnv(&cur) != h {
+            return Err("O arquivo mudou no disco desde que você abriu (talvez o agente o editou). Feche e abra de novo.".into());
+        }
+    }
+    let tmp = full.with_extension("sapo-tmp");
+    std::fs::write(&tmp, content.as_bytes()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &full).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_entry(state: State<'_, AppState>, path: String, dir: bool) -> Res<()> {
+    let r = root(&state)?;
+    let full = inside(&r, &path)?;
+    if full.exists() {
+        return Err(format!("{path} já existe"));
+    }
+    if dir {
+        std::fs::create_dir(&full)
+    } else {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&full).map(|_| ())
+    }
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_entry(state: State<'_, AppState>, from: String, to: String) -> Res<()> {
+    let r = root(&state)?;
+    let (a, b) = (inside(&r, &from)?, inside(&r, &to)?);
+    if !a.exists() {
+        return Err(format!("{from} não existe"));
+    }
+    if b.exists() {
+        return Err(format!("{to} já existe"));
+    }
+    std::fs::rename(a, b).map_err(|e| e.to_string())
+}
+
+/// Apagar = mover para a Lixeira do macOS (recuperável), nunca remoção definitiva.
+#[tauri::command]
+fn delete_entry(state: State<'_, AppState>, path: String) -> Res<()> {
+    let r = root(&state)?;
+    let full = inside(&r, &path)?;
+    trash::delete(&full).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reveal_entry(state: State<'_, AppState>, path: String) -> Res<()> {
+    let r = root(&state)?;
+    let full = inside(&r, &path)?;
+    std::process::Command::new("open").arg("-R").arg(full).status().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Apps abertos pelo Finder não herdam o PATH do shell (npx, cargo, claude somem).
 fn inherit_shell_path() {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
@@ -529,8 +627,37 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_project, refresh_tree, arch_sync, arch_load, arch_patch, read_file, read_image, initial_project,
             agent_send, agent_decide, agent_control,
-            git_commit, git_push, task_start, task_stop, open_url
+            git_commit, git_push, task_start, task_stop, open_url,
+            write_file, create_entry, rename_entry, delete_entry, reveal_entry
         ])
         .run(tauri::generate_context!())
         .expect("falha ao iniciar o Senhor Sapo Code");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inside_blocks_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        assert!(inside(&root, "src/a.ts").is_ok());
+        assert!(inside(&root, "novo.txt").is_ok());
+        for bad in ["", "/etc/passwd", "../fora.txt", "src/../../fora", "./a", ".git/config", "nao/existe/a.ts"] {
+            assert!(inside(&root, bad).is_err(), "deveria recusar {bad:?}");
+        }
+        // symlink para fora do projeto não pode ser usado como pasta
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+        assert!(inside(&root, "link/x.txt").is_err());
+    }
+
+    #[test]
+    fn fnv_matches_js() {
+        // valores calculados com a função fnv() do fileops.js
+        assert_eq!(fnv(b""), 0x811c9dc5);
+        assert_eq!(fnv("olá".as_bytes()), 834694986);
+    }
 }

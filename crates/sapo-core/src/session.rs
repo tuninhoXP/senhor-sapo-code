@@ -40,6 +40,8 @@ pub struct SessionConfig {
     pub setting_sources: Option<String>,
     /// Texto extra no system prompt (ex.: pedir decisões via AskUserQuestion).
     pub append_system_prompt: Option<String>,
+    /// Nível de esforço (`low`, `medium`, `high`, `xhigh`, `max`). `None` = padrão do claude.
+    pub effort: Option<String>,
 }
 
 impl SessionConfig {
@@ -52,6 +54,7 @@ impl SessionConfig {
             mcp_config: None,
             setting_sources: None,
             append_system_prompt: None,
+            effort: None,
         }
     }
 
@@ -75,6 +78,9 @@ impl SessionConfig {
         a.push(self.mcp_config.clone().unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()));
         if let Some(s) = &self.setting_sources {
             a.extend(["--setting-sources".into(), s.clone()]);
+        }
+        if let Some(e) = &self.effort {
+            a.push(format!("--effort={e}"));
         }
         if let Some(m) = &self.model {
             a.extend(["--model".into(), m.clone()]);

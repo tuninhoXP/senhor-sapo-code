@@ -169,3 +169,11 @@ fn parses_streaming_text_and_ignores_other_deltas() {
     let th = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":""}}}"#;
     assert!(parse_line(th).is_empty());
 }
+
+#[test]
+fn effort_goes_to_the_cli() {
+    let mut cfg = SessionConfig::new(".");
+    assert!(!cfg.args().iter().any(|a| a.starts_with("--effort")));
+    cfg.effort = Some("high".into());
+    assert!(cfg.args().contains(&"--effort=high".to_string()));
+}
