@@ -3,9 +3,10 @@
 set -e
 cd "$(dirname "$0")/.."
 cargo build --release -p senhor-sapo-code
-APP="target/release/Senhor Sapo Code.app"
+OUT="${CARGO_TARGET_DIR:-target}/release"
+APP="$OUT/Senhor Sapo Code.app"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/senhor-sapo-code "$APP/Contents/MacOS/"
+cp "$OUT/senhor-sapo-code" "$APP/Contents/MacOS/"
 ICONSET="$(mktemp -d)/sapo.iconset" && mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
   sips -z $s $s apps/desktop/icons/icon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null

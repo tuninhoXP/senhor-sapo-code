@@ -144,8 +144,9 @@ body[data-agent="working"] .mascot { animation-duration: 1.6s, 9s; }
 /* Canvas compartilhado (Building + Architecture) */
 .canvas-state { padding: 0 !important; overflow: hidden !important; }
 body[data-view="building"] #s-building, body[data-view="architecture"] #s-architecture { display: flex !important; flex-direction: column; overflow: hidden; }
-.graph { flex: 1 1 0; width: 100%; min-height: 0; cursor: grab; touch-action: none; }
-.graph.panning { cursor: grabbing; }
+.graph-wrap { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; cursor: grab; touch-action: none; contain: strict; }
+.graph-wrap.panning { cursor: grabbing; }
+.graph { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; transform-origin: 0 0; will-change: transform; }
 .graph .e { stroke: var(--edge); stroke-width: 1.2; fill: none; transition: opacity .35s, stroke .35s; }
 .graph .e.new { animation: draw .9s var(--spring) both; stroke-dasharray: 600; }
 @keyframes draw { from { stroke-dashoffset: 600; } to { stroke-dashoffset: 0; } }
@@ -155,7 +156,7 @@ body[data-view="building"] #s-building, body[data-view="architecture"] #s-archit
 .graph .b { transition: opacity .35s; cursor: pointer; }
 .graph .b.enter { animation: bpop .6s var(--spring) both; }
 @keyframes bpop { from { opacity: 0; transform: var(--t) scale(.85); } }
-.graph .b .card { fill: var(--card); stroke: var(--line); stroke-width: 1; transition: fill .3s, stroke .3s; filter: drop-shadow(0 2px 6px rgba(0,0,0,.12)); }
+.graph .b .card { fill: var(--card); stroke: var(--line); stroke-width: 1; transition: fill .3s, stroke .3s; }
 .graph .b:hover .card { stroke: var(--edge); }
 .graph .b .name { fill: var(--fg); font: 600 13.5px system-ui, -apple-system, sans-serif; letter-spacing: -.01em; dominant-baseline: central; }
 .graph .b .sub { fill: var(--fg-2); font: 11.5px system-ui, -apple-system, sans-serif; dominant-baseline: central; }
@@ -169,7 +170,7 @@ body[data-view="building"] #s-building, body[data-view="architecture"] #s-archit
 .graph .b.proposed .card { fill: var(--add-bg); stroke: var(--accent); stroke-dasharray: 4 4; }
 .graph .b.missing { opacity: .35; }
 .graph .b.building .card { fill: var(--add-bg); stroke: var(--accent); animation: bpulse 1.6s ease-in-out infinite; }
-@keyframes bpulse { 50% { filter: drop-shadow(0 0 8px var(--add-bg)); stroke-opacity: .45; } }
+@keyframes bpulse { 50% { stroke-opacity: .35; } }
 .graph .b.done .check { opacity: 1; }
 .graph .b.faded { opacity: .3; }
 .graph .b.reading .card { stroke: var(--fg-3); stroke-dasharray: 2 4; }
@@ -216,7 +217,7 @@ body[data-agent="working"] .mini-mascot { animation-duration: 1.6s; }
 .timeline li.failed { color: var(--del); background: var(--del-bg); }
 .timeline li small { color: var(--fg-3); font: 10.5px var(--mono); }
 #s-building.has .empty { display: none; }
-#s-building:not(.has) #g-build, #s-building:not(.has) .build-foot { display: none; }
+#s-building:not(.has) #g-build-wrap, #s-building:not(.has) .build-foot { display: none; }
 #s-building .empty { margin-top: 14vh; }
 @keyframes pop { from { opacity: 0; transform: scale(.85) translateY(4px); } }
 

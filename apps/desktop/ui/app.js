@@ -415,48 +415,65 @@ const svgNS = 'http://www.w3.org/2000/svg';
 const sv = (tag, attrs = {}) => { const e = document.createElementNS(svgNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
 
 class GraphView {
+  // Desempenho: o SVG inteiro é movido por transform CSS numa camada própria (GPU).
+  // Pan e zoom não redesenham o SVG; tudo é aplicado no máximo uma vez por quadro.
   constructor(svg, { editable }) {
     this.svg = svg; this.editable = editable; this.fitted = false; this.v = { x: 0, y: 0, k: 1 };
-    this.vp = sv('g'); this.lanes = sv('g'); this.eg = sv('g'); this.bg = sv('g');
-    this.vp.append(this.lanes, this.eg, this.bg); svg.append(this.vp);
+    const host = this.host = h('div', 'graph-wrap'); host.id = svg.id + '-wrap';
+    svg.replaceWith(host); host.append(svg);
+    this.lanes = sv('g'); this.eg = sv('g'); this.bg = sv('g');
+    svg.append(this.lanes, this.eg, this.bg);
     this.nodes = new Map(); this.edges = new Map(); this.pos = new Map(); this.sel = null;
     this.onSelect = () => {}; this.onMove = () => {};
-    let drag = null;
-    svg.addEventListener('pointerdown', e => {
+    let drag = null, pending = null;
+    this.frame = 0;
+    host.addEventListener('pointerdown', e => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
       const g = e.target.closest('.b');
-      try { svg.setPointerCapture(e.pointerId); } catch {}
+      try { host.setPointerCapture(e.pointerId); } catch {}
       drag = g ? { id: g.dataset.id, sx: e.clientX, sy: e.clientY, p: { ...this.pos.get(g.dataset.id) }, moved: false }
                : { pan: true, sx: e.clientX - this.v.x, sy: e.clientY - this.v.y, moved: false };
-      if (drag.pan) svg.classList.add('panning');
+      if (drag.pan) host.classList.add('panning');
     });
-    svg.addEventListener('pointermove', e => {
+    host.addEventListener('pointermove', e => {
       if (!drag) return;
-      if (drag.pan) { this.v.x = e.clientX - drag.sx; this.v.y = e.clientY - drag.sy; drag.moved = true; this.userMoved = true; return this.apply(); }
+      if (drag.pan) {
+        this.v.x = e.clientX - drag.sx; this.v.y = e.clientY - drag.sy;
+        if (!drag.moved) { drag.moved = true; hideCard(); }
+        this.userMoved = true; return this.apply();
+      }
       const dx = (e.clientX - drag.sx) / this.v.k, dy = (e.clientY - drag.sy) / this.v.k;
       if (!drag.moved && Math.hypot(dx, dy) < 4) return;
       if (!this.editable) return;
-      drag.moved = true;
-      const p = { x: Math.round((drag.p.x + dx) / 10) * 10, y: Math.round((drag.p.y + dy) / 10) * 10 };
-      this.pos.set(drag.id, p); this.nodes.get(drag.id).setAttribute('transform', `translate(${p.x} ${p.y})`); this.drawEdges(); hideCard();
+      if (!drag.moved) { drag.moved = true; hideCard(); }
+      pending = { id: drag.id, x: Math.round((drag.p.x + dx) / 10) * 10, y: Math.round((drag.p.y + dy) / 10) * 10 };
+      this.schedule(() => {
+        if (!pending) return;
+        this.pos.set(pending.id, pending); this.nodes.get(pending.id)?.setAttribute('transform', `translate(${pending.x} ${pending.y})`);
+        this.drawEdges(pending.id); pending = null;
+      });
     });
-    svg.addEventListener('pointerup', () => {
-      if (!drag) return; svg.classList.remove('panning');
+    host.addEventListener('pointerup', () => {
+      if (!drag) return; host.classList.remove('panning');
       if (drag.id && drag.moved) this.onMove(drag.id, this.pos.get(drag.id));
       else if (drag.id) this.select(drag.id);
       else if (!drag.moved) { this.select(null); }
       drag = null;
     });
-    svg.addEventListener('wheel', e => {
+    host.addEventListener('wheel', e => {
       e.preventDefault();
-      const r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+      const r = host.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
       const k = Math.min(2.5, Math.max(.2, this.v.k * Math.exp(-e.deltaY * .0015)));
-      this.v.x = mx - (mx - this.v.x) * k / this.v.k; this.v.y = my - (my - this.v.y) * k / this.v.k; this.v.k = k; this.userMoved = true; this.apply(); hideCard();
+      this.v.x = mx - (mx - this.v.x) * k / this.v.k; this.v.y = my - (my - this.v.y) * k / this.v.k; this.v.k = k;
+      if (!this.userMoved) hideCard();
+      this.userMoved = true; this.apply();
     }, { passive: false });
     // Reenquadra quando a área muda (janela, divisória), a menos que o usuário tenha mexido na câmera.
     let rt = 0;
-    new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(() => { if (!this.userMoved && this.svg.clientHeight) this.fit(this.fitIds); }, 120); }).observe(svg);
+    new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(() => { if (!this.userMoved && host.clientHeight) this.fit(this.fitIds); }, 120); }).observe(host);
   }
-  apply() { this.vp.setAttribute('transform', `translate(${this.v.x} ${this.v.y}) scale(${this.v.k})`); }
+  schedule(fn) { this.jobs = this.jobs || new Set(); this.jobs.add(fn); if (!this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; const j = [...this.jobs]; this.jobs.clear(); j.forEach(f => f()); }); }
+  apply() { this.schedule(this.paint ||= () => { this.svg.style.transform = `translate3d(${this.v.x}px, ${this.v.y}px, 0) scale(${this.v.k})`; }); }
   // Atualiza só o que mudou: blocos existentes não são recriados (nem reanimados).
   set(blocks, links, cls = () => '') {
     const seen = new Set();
@@ -476,7 +493,7 @@ class GraphView {
     this.links = links.filter(l => seen.has(l.from) && seen.has(l.to));
     this.linkCls = cls;
     this.drawEdges();
-    if (!this.fitted && blocks.length && this.svg.clientHeight) this.fit();
+    if (!this.fitted && blocks.length && this.host.clientHeight) this.fit();
   }
   makeBlock(b) {
     const g = sv('g', { class: 'b enter' }); g.dataset.id = b.id;
@@ -507,10 +524,11 @@ class GraphView {
     });
     if (!b.tech.length) logos.append(sv('circle', { cx: 29, cy: 32, r: 4, class: 'logo mini' }));
   }
-  drawEdges() {
+  drawEdges(only) {
     const seen = new Set();
     for (const l of this.links || []) {
       const k = l.from + '>' + l.to; seen.add(k);
+      if (only && l.from !== only && l.to !== only) continue;
       const a = this.pos.get(l.from), b = this.pos.get(l.to); if (!a || !b) continue;
       let d;
       if (Math.abs(b.x - a.x) < BW * .75) {
@@ -529,13 +547,13 @@ class GraphView {
       p.setAttribute('stroke-width', Math.min(2.4, .8 + Math.log2(l.weight + 1) * .35));
       p.setAttribute('class', `e ${l.status === 'proposed' ? 'proposed' : ''} ${this.linkCls?.(l) || ''}${p.classList.contains('new') ? ' new' : ''}`);
     }
-    for (const [k, p] of this.edges) if (!seen.has(k)) { p.remove(); this.edges.delete(k); }
+    if (!only) for (const [k, p] of this.edges) if (!seen.has(k)) { p.remove(); this.edges.delete(k); }
   }
   fit(ids) {
     this.fitIds = ids;
     const ps = [...this.pos].filter(([id]) => !ids || ids.has(id)).map(([, p]) => p); if (!ps.length) return;
     // Desconta a faixa do composer, que flutua sobre a parte de baixo do canvas.
-    const w = this.svg.clientWidth || 900, hh = (this.svg.clientHeight || 500) - (this.svg.id === 'g-arch' ? 70 : 10);
+    const w = this.host.clientWidth || 900, hh = (this.host.clientHeight || 500) - (this.svg.id === 'g-arch' ? 70 : 10);
     const x0 = Math.min(...ps.map(p => p.x)), x1 = Math.max(...ps.map(p => p.x)) + BW, y0 = Math.min(...ps.map(p => p.y)), y1 = Math.max(...ps.map(p => p.y)) + BH;
     // Nunca menor que 0,8: texto legível vale mais que caber tudo (dá para arrastar).
     const k = Math.max(.5, Math.min(1.1, (w - 120) / (x1 - x0 || 1), (hh - 80) / (y1 - y0 || 1)));
@@ -584,7 +602,7 @@ const liveBlocks = () => { const s = new Set(); for (const [p, f] of S.files) if
 R.arch = () => {
   const empty = !S.arch || !S.arch.blocks.length;
   $('#arch-empty').textContent = !S.root ? 'Abra um projeto para ver a arquitetura.' : empty ? 'Nenhum arquivo de código (JS/TS, Rust, Python) encontrado ainda.' : '';
-  $('#g-arch').classList.toggle('hidden', empty); if (empty || S.view !== 'architecture') return;
+  Ga.host.classList.toggle('hidden', empty); if (empty || S.view !== 'architecture') return;
   let blocks = S.arch.blocks.filter(b => b.status !== 'ignored'), links = S.arch.links;
   if (level === 'system') [blocks, links] = systemLevel(blocks, links);
   const live = liveBlocks();
