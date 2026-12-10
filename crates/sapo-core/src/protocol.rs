@@ -14,8 +14,10 @@ use serde_json::{json, Value};
 pub enum Event {
     /// Início da sessão: id e modelo.
     Init { session_id: String, model: Option<String> },
-    /// Texto do assistente.
+    /// Texto do assistente (bloco completo).
     Text { text: String },
+    /// Pedaço de texto chegando em tempo real (`--include-partial-messages`).
+    TextDelta { text: String },
     /// O assistente chamou uma ferramenta (Read, Edit, Bash...).
     ToolUse { id: String, name: String, input: Value },
     /// Resultado de uma ferramenta.
@@ -85,6 +87,10 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                 })
                 .collect()
         }
+        Some("stream_event") => match (v.pointer("/event/type").and_then(Value::as_str), v.pointer("/event/delta/type").and_then(Value::as_str)) {
+            (Some("content_block_delta"), Some("text_delta")) => vec![Event::TextDelta { text: v.pointer("/event/delta/text").and_then(Value::as_str).unwrap_or_default().to_owned() }],
+            _ => vec![],
+        },
         Some("control_request") if v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") => {
             vec![Event::Permission(PermissionRequest {
                 request_id: s(&v, "request_id"),

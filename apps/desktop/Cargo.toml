@@ -10,6 +10,7 @@ repository.workspace = true
 tauri-build = "2.8.0"
 
 [dependencies]
+base64 = "0.23.1"
 ignore = "0.4.35"
 notify-debouncer-mini = "0.8.0"
 sapo-core = { path = "../../crates/sapo-core" }

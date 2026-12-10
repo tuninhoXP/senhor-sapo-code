@@ -161,3 +161,11 @@ fn architecture_is_incremental_and_stable() {
     let r = arch::sync(&mut a, &sapo_core::graph::build(p, 100), &[]);
     assert!(!r.changed && r.added.is_empty());
 }
+
+#[test]
+fn parses_streaming_text_and_ignores_other_deltas() {
+    let t = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"dois"}}}"#;
+    assert_eq!(parse_line(t), vec![Event::TextDelta { text: "dois".into() }]);
+    let th = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":""}}}"#;
+    assert!(parse_line(th).is_empty());
+}

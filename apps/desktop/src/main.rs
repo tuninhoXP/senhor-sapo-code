@@ -171,6 +171,43 @@ fn arch_patch(state: State<'_, AppState>, patches: Vec<Patch>) -> Res<arch::Arch
     Ok(a)
 }
 
+/// Pasta passada na linha de comando (`senhor-sapo-code <pasta>` ou `open -a ... --args <pasta>`).
+#[tauri::command]
+fn initial_project() -> Option<String> {
+    std::env::args().skip(1).find(|a| !a.starts_with('-') && Path::new(a).is_dir())
+}
+
+/// Imagem do projeto como data URL, para o visualizador (até 8 MB).
+#[tauri::command]
+async fn read_image(state: State<'_, AppState>, path: String) -> Res<String> {
+    use base64::Engine;
+    let r = root(&state)?;
+    let full = r.join(&path).canonicalize().map_err(|e| e.to_string())?;
+    if !full.starts_with(&r) {
+        return Err("Fora do projeto".into());
+    }
+    let mime = match full.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        Some("bmp") => "image/bmp",
+        _ => return Err("Formato de imagem não suportado".into()),
+    };
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        if std::fs::metadata(&full)?.len() > 8 * 1024 * 1024 {
+            return Err(std::io::Error::other("Imagem grande demais para pré-visualizar (máx. 8 MB)"));
+        }
+        std::fs::read(&full)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 #[tauri::command]
 async fn read_file(state: State<'_, AppState>, path: String) -> Res<String> {
     let r = root(&state)?;
@@ -182,7 +219,11 @@ async fn read_file(state: State<'_, AppState>, path: String) -> Res<String> {
     if meta.len() > 2 * 1024 * 1024 {
         return Err("Arquivo grande demais para pré-visualizar".into());
     }
-    std::fs::read_to_string(full).map_err(|e| e.to_string())
+    let bytes = std::fs::read(full).map_err(|e| e.to_string())?;
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Err("Arquivo binário: não dá para pré-visualizar como texto".into());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 // ---------- watcher ----------
@@ -486,7 +527,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            open_project, refresh_tree, arch_sync, arch_load, arch_patch, read_file,
+            open_project, refresh_tree, arch_sync, arch_load, arch_patch, read_file, read_image, initial_project,
             agent_send, agent_decide, agent_control,
             git_commit, git_push, task_start, task_stop, open_url
         ])

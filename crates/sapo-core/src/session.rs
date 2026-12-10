@@ -64,6 +64,7 @@ impl SessionConfig {
             "--output-format",
             "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--permission-prompt-tool",
             "stdio",
             "--strict-mcp-config",

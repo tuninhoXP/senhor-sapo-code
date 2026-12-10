@@ -52,8 +52,10 @@ function moduleOf(path) {
 
 // ---------- estados (Idle / Building / Architecture / Decision) ----------
 const VIEWS = ['idle', 'building', 'architecture', 'decision'];
+let prevView = 'idle';
 function go(view, manual = true) {
   if (view === S.view) return;
+  if (S.view === 'file') { S.file = null; document.querySelector('.row.sel')?.classList.remove('sel'); }
   S.view = view; if (manual) S.manual = true;
   const swap = () => { document.body.dataset.view = view; render('seg', view); };
   document.startViewTransition && !reduced.matches ? document.startViewTransition(swap) : swap();
@@ -64,14 +66,15 @@ $('#seg').addEventListener('click', e => { const v = e.target.closest('button')?
 addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && /^[1-4]$/.test(e.key)) { e.preventDefault(); go(VIEWS[+e.key - 1]); }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(''); }
-  if (e.key === 'Escape') closeOverlays();
+  if (e.key === 'Escape') { if (S.view === 'file' && !document.querySelector('#palette:not(.hidden), #sheet:not(.hidden)')) go(prevView); closeOverlays(); }
 });
 
 const R = {};
 R.seg = () => {
   document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.v === S.view));
   const on = $(`#seg button[data-v="${S.view}"]`), pill = $('#segpill');
-  pill.style.left = on.offsetLeft + 'px'; pill.style.width = on.offsetWidth + 'px';
+  pill.style.opacity = on ? 1 : 0;
+  if (on) { pill.style.left = on.offsetLeft + 'px'; pill.style.width = on.offsetWidth + 'px'; }
   $('#dbadge').classList.toggle('on', S.decisions.length > 0);
 };
 
@@ -89,7 +92,8 @@ async function openProject(path) {
     Gb.fitted = Ga.fitted = false;
     store.set('last-project', p.root);
     $('#pname').textContent = p.name;
-    render('tree', 'git', 'idle', 'building', 'decision', 'seg', 'transcript');
+    $('#convo-list').replaceChildren(); $('#convo').classList.add('empty'); live = null;
+    render('tree', 'git', 'idle', 'building', 'decision', 'seg');
     archSync();
   } catch (e) { toast(String(e)); }
 }
@@ -131,7 +135,7 @@ function buildList(dir) {
         else { openDirs.delete(e.path); li.querySelector('ul')?.remove(); }
         store.set('open-dirs', JSON.stringify([...openDirs]));
       };
-    } else row.onclick = () => focusFile(e.path);
+    } else row.onclick = () => openFile(e.path);
     ul.append(li);
   }
   return ul;
@@ -167,6 +171,7 @@ listen('fs', ({ paths, git }) => {
   S.git = git; render('git');
   const known = new Set(S.tree.map(e => e.path));
   if (paths.some(p => p.path.startsWith('.sapo/'))) archLoad();
+  if (S.file && paths.some(p => p.path === S.file)) openFile(S.file, true);
   const structural = paths.some(p => !p.path.startsWith('.sapo/') && (!p.exists || (p.path && !known.has(p.path)) || p.path === ''));
   if (structural) { refreshTree(); archSyncSoon(); }
 });
@@ -175,19 +180,32 @@ function refreshTree() { clearTimeout(treeTimer); treeTimer = setTimeout(async (
 
 // ---------- Idle: mascote + stack real em órbita ----------
 const iconUrl = slug => `icons/${slug}.svg`;
+const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+// Cor da marca legível nos dois temas: marcas pretas viram a cor do texto.
+function readable(hex) {
+  if (!hex) return 'var(--fg-2)';
+  const n = parseInt(hex.slice(1), 16), l = (0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+  return (darkMQ.matches ? l < .28 : l > .9) ? 'var(--fg)' : hex;
+}
 function orb(t) {
-  const el = h('div', 'orb glass', `<span class="ico"></span>`);
+  const el = h('div', 'orb', `<span class="ico"></span>`);
   el.style.setProperty('--m', `url(${iconUrl(t.icon)})`);
-  el.style.setProperty('--c', COLORS[t.icon] || 'var(--accent)');
+  el.style.setProperty('--c', readable(COLORS[t.icon]));
   el.onmouseenter = e => tipShow(e, `${esc(t.name)}<small>${esc(t.source)} · ${t.kind === 'infra' ? 'infra' : 'stack'}</small>`);
   el.onmousemove = tipMove; el.onmouseleave = tipHide;
   el.onclick = () => { const f = t.source; if (S.tree.some(e => e.path === f)) focusFile(f); };
   return el;
 }
 let orbs = [], angle = 0, orbitHover = false;
+let orbKey = '';
 R.idle = () => {
-  const o = $('#orbit'); o.replaceChildren(); orbs = [];
-  S.stack.forEach(t => { const el = orb(t); el.dataset.icon = t.icon; o.append(el); orbs.push(el); });
+  const key = S.stack.map(t => t.icon).join() + '|' + Object.keys(COLORS).length;
+  if (key !== orbKey) {
+    orbKey = key;
+    const o = $('#orbit'); o.replaceChildren(); orbs = [];
+    S.stack.forEach(t => { const el = orb(t); el.dataset.icon = t.icon; o.append(el); orbs.push(el); });
+    placeOrbs(); // já nascem na órbita, sem empilhar no centro
+  }
   $('#idle-hint').textContent = !S.root ? 'Abra um projeto para começar.' : S.stack.length ? '' : 'Nenhuma tecnologia detectada nos manifestos deste projeto.';
   litOrbs();
 };
@@ -197,22 +215,34 @@ $('#orbit').addEventListener('mouseout', () => orbitHover = false);
 function tick() {
   if (S.view === 'idle' && !document.hidden && orbs.length) {
     if (!orbitHover && !reduced.matches) angle += S.agent === 'working' ? .004 : .0012;
-    const n = orbs.length, rx = 205, ry = 150;
-    for (let i = 0; i < n; i++) {
-      const a = angle + (i / n) * Math.PI * 2, y = Math.sin(a);
-      orbs[i].style.transform = `translate(${Math.cos(a) * rx}px, ${y * ry}px) scale(${.86 + .14 * (y + 1) / 2})`;
-      orbs[i].style.zIndex = y > 0 ? 3 : 1;
-    }
+    placeOrbs();
   }
   requestAnimationFrame(tick);
 }
+function placeOrbs() {
+  {
+    const n = orbs.length, rx = 205, ry = 150;
+    for (let i = 0; i < n; i++) {
+      const a = angle + (i / n) * Math.PI * 2, y = Math.sin(a);
+      orbs[i].style.transform = `translate3d(${(Math.cos(a) * rx).toFixed(1)}px, ${(y * ry).toFixed(1)}px, 0) scale(${(.86 + .14 * (y + 1) / 2).toFixed(3)})`;
+      const z = y > 0 ? '3' : '1';
+      if (orbs[i].style.zIndex !== z) orbs[i].style.zIndex = z;
+    }
+  }
+}
 requestAnimationFrame(tick);
 const mascot = $('#mascot');
+let lastMouse = null, mouseRaf = 0;
 addEventListener('mousemove', e => {
   if (reduced.matches || S.view !== 'idle') return;
-  const r = mascot.getBoundingClientRect();
-  const dx = (e.clientX - (r.left + r.width / 2)) / innerWidth, dy = (e.clientY - (r.top + r.height / 2)) / innerHeight;
-  mascot.style.transform = `perspective(600px) rotateY(${dx * 14}deg) rotateX(${-dy * 10}deg) translate(${dx * 10}px, ${dy * 6}px)`;
+  lastMouse = e;
+  if (mouseRaf) return;
+  mouseRaf = requestAnimationFrame(() => {
+    mouseRaf = 0;
+    const r = mascot.getBoundingClientRect();
+    const dx = (lastMouse.clientX - (r.left + r.width / 2)) / innerWidth, dy = (lastMouse.clientY - (r.top + r.height / 2)) / innerHeight;
+    mascot.style.transform = `perspective(600px) rotateY(${dx * 14}deg) rotateX(${-dy * 10}deg) translate(${dx * 10}px, ${dy * 6}px)`;
+  });
 }, { passive: true });
 function cheer() { const m = $('#mascot-img'); m.classList.remove('cheer'); void m.offsetWidth; m.classList.add('cheer'); setTimeout(() => m.classList.remove('cheer'), 1000); }
 // Ícone da stack acende quando o agente mexe no manifesto dela.
@@ -279,7 +309,8 @@ listen('agent', ev => {
     if (data.response?.model) S.modelId = data.response.model;
     return render('model');
   }
-  if (kind === 'text') { S.msgs.push({ who: 'bot', text: data.text }); return render('transcript'); }
+  if (kind === 'text_delta') return liveText(data.text);
+  if (kind === 'text') return finalText(data.text);
   if (kind === 'tool_use') return onToolUse(data);
   if (kind === 'tool_result') return onToolResult(data);
   if (kind === 'permission') return onPermission(data);
@@ -334,15 +365,16 @@ function onToolUse({ id, name, input }) {
   else if (name === 'AskUserQuestion') step('decision', 'Aguardando sua decisão', id);
   else if (name === 'TodoWrite') S.todos = (input.todos || []).map(x => ({ content: x.content, status: x.status, active: x.activeForm }));
   S.tools.set(id, t);
-  S.msgs.push({ who: 'tool', text: name + (path ? ' ' + path : input.command ? ' ' + input.command : '') });
+  if (name !== 'TodoWrite') t.msg = addTool(name, path, input);
   if (!S.manual && S.view === 'idle' && name !== 'AskUserQuestion') go('building', false);
-  render('building', 'git', 'transcript', 'arch'); litOrbs();
+  render('building', 'git', 'arch'); litOrbs();
 }
 
 function onToolResult({ tool_use_id, content, is_error }) {
   const t = S.tools.get(tool_use_id); if (!t) return;
   const st = stepOfTool.get(tool_use_id);
   const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map(c => c.text || '').join('\n') : '';
+  if (t.msg) t.msg.querySelector('.st').className = 'st ' + (is_error ? 'fail' : 'ok');
   if (t.kind === 'file') { const f = S.files.get(t.ref); if (f) f.live = false; }
   if (t.kind === 'dep') t.ref.forEach(d => d.status = is_error ? 'fail' : 'ok');
   if (t.kind === 'test') {
@@ -370,7 +402,7 @@ function endTurn() {
     for (const d of decisions) for (const id of S.turn.blocks) if (ids.has(id)) patches.push({ id, decision: d });
     if (patches.length) invoke('arch_patch', { patches }).then(a => { S.arch = a; render('arch'); }).catch(() => {});
   });
-  cheer(); render('building', 'transcript');
+  endLive(); cheer(); render('building');
 }
 
 // ---------- arquitetura persistente ----------
@@ -389,7 +421,7 @@ function archSyncSoon(ms = 2000) { clearTimeout(syncTimer); syncTimer = setTimeo
 async function archLoad() { try { const a = await invoke('arch_load'); if (a) { S.arch = a; render('arch', 'building'); } } catch {} }
 
 // ---------- renderizador de grafo compartilhado ----------
-const BW = 200, BH = 58;
+const BW = 224, BH = 64;
 const KIND = { frontend: 'frontend', backend: 'backend', api: 'API', auth: 'autenticação', database: 'dados', queue: 'fila', storage: 'armazenamento', module: 'módulo', external: 'serviço externo', infra: 'infra' };
 const STATUS = { planned: 'planejado', proposed: 'proposto', implemented: 'implementado', missing: 'ausente' };
 const PATHS = new Map(); // slug -> d (ícones inline para poder colorir no hover)
@@ -418,7 +450,7 @@ class GraphView {
     });
     svg.addEventListener('pointermove', e => {
       if (!drag) return;
-      if (drag.pan) { this.v.x = e.clientX - drag.sx; this.v.y = e.clientY - drag.sy; drag.moved = true; return this.apply(); }
+      if (drag.pan) { this.v.x = e.clientX - drag.sx; this.v.y = e.clientY - drag.sy; drag.moved = true; this.userMoved = true; return this.apply(); }
       const dx = (e.clientX - drag.sx) / this.v.k, dy = (e.clientY - drag.sy) / this.v.k;
       if (!drag.moved && Math.hypot(dx, dy) < 4) return;
       if (!this.editable) return;
@@ -437,8 +469,11 @@ class GraphView {
       e.preventDefault();
       const r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
       const k = Math.min(2.5, Math.max(.2, this.v.k * Math.exp(-e.deltaY * .0015)));
-      this.v.x = mx - (mx - this.v.x) * k / this.v.k; this.v.y = my - (my - this.v.y) * k / this.v.k; this.v.k = k; this.apply(); hideCard();
+      this.v.x = mx - (mx - this.v.x) * k / this.v.k; this.v.y = my - (my - this.v.y) * k / this.v.k; this.v.k = k; this.userMoved = true; this.apply(); hideCard();
     }, { passive: false });
+    // Reenquadra quando a área muda (janela, divisória), a menos que o usuário tenha mexido na câmera.
+    let rt = 0;
+    new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(() => { if (!this.userMoved && this.svg.clientHeight) this.fit(this.fitIds); }, 120); }).observe(svg);
   }
   apply() { this.vp.setAttribute('transform', `translate(${this.v.x} ${this.v.y}) scale(${this.v.k})`); }
   // Atualiza só o que mudou: blocos existentes não são recriados (nem reanimados).
@@ -460,31 +495,33 @@ class GraphView {
     this.links = links.filter(l => seen.has(l.from) && seen.has(l.to));
     this.linkCls = cls;
     this.drawEdges();
-    if (!this.fitted && blocks.length) this.fit();
+    if (!this.fitted && blocks.length && this.svg.clientHeight) this.fit();
   }
   makeBlock(b) {
     const g = sv('g', { class: 'b enter' }); g.dataset.id = b.id;
     setTimeout(() => g.classList.remove('enter'), 700);
     g.append(sv('rect', { class: 'card', width: BW, height: BH, rx: 14 }));
+    g.append(sv('rect', { class: 'tile', x: 12, y: 15, width: 34, height: 34, rx: 10 }));
     g.append(sv('g', { class: 'logos' }));
-    g.append(sv('text', { class: 'name', x: 40, y: 22 }), sv('text', { class: 'sub', x: 40, y: 40 }));
+    g.append(sv('text', { class: 'name', x: 58, y: 25 }), sv('text', { class: 'sub', x: 58, y: 44 }));
     g.append(sv('circle', { class: 'gitdot', cx: BW - 10, cy: 10, r: 0 }));
     g.append(sv('path', { class: 'check', d: `M${BW - 24} ${BH - 18} l3 3 l6 -7` }));
     return g;
   }
   fillBlock(g, b) {
-    const name = b.name.length > 22 ? '…' + b.name.slice(-21) : b.name;
+    const name = b.name.length > 20 ? '…' + b.name.slice(-19) : b.name;
     g.querySelector('.name').textContent = name;
     g.querySelector('.sub').textContent = `${KIND[b.kind] || b.kind}${b.files.length && !b.id.includes(':') ? ' · ' + b.files.length + ' arq.' : ''}`;
     const logos = g.querySelector('.logos'); logos.replaceChildren();
     b.tech.slice(0, 3).forEach(async (slug, i) => {
       const d = await iconPath(slug); if (!d) return;
-      const s = i === 0 ? { x: 14, y: 13, w: 16 } : { x: BW - 14 - i * 16, y: BH - 22, w: 11 };
+      const s = i === 0 ? { x: 20, y: 23, w: 18 } : { x: BW - 12 - i * 16, y: 10, w: 11 };
       const icon = sv('svg', { x: s.x, y: s.y, width: s.w, height: s.w, viewBox: '0 0 24 24' });
-      const path = sv('path', { class: 'logo', d }); path.style.setProperty('--c', COLORS[slug] || 'var(--accent)');
+      const path = sv('path', { class: i === 0 ? 'logo' : 'logo mini', d }); path.style.setProperty('--c', readable(COLORS[slug]));
+      if (i === 0) g.querySelector('.tile').style.fill = `color-mix(in srgb, ${readable(COLORS[slug])} 16%, transparent)`;
       icon.append(path); logos.append(icon);
     });
-    if (!b.tech.length) logos.append(sv('circle', { cx: 22, cy: 21, r: 4, class: 'logo' }));
+    if (!b.tech.length) logos.append(sv('circle', { cx: 29, cy: 32, r: 4, class: 'logo mini' }));
   }
   drawEdges() {
     const seen = new Set();
@@ -511,14 +548,15 @@ class GraphView {
     for (const [k, p] of this.edges) if (!seen.has(k)) { p.remove(); this.edges.delete(k); }
   }
   fit(ids) {
+    this.fitIds = ids;
     const ps = [...this.pos].filter(([id]) => !ids || ids.has(id)).map(([, p]) => p); if (!ps.length) return;
     // Desconta a faixa do composer, que flutua sobre a parte de baixo do canvas.
-    const w = this.svg.clientWidth || 900, hh = (this.svg.clientHeight || 500) - (this.svg.id === 'g-arch' ? 150 : 20);
+    const w = this.svg.clientWidth || 900, hh = (this.svg.clientHeight || 500) - (this.svg.id === 'g-arch' ? 70 : 10);
     const x0 = Math.min(...ps.map(p => p.x)), x1 = Math.max(...ps.map(p => p.x)) + BW, y0 = Math.min(...ps.map(p => p.y)), y1 = Math.max(...ps.map(p => p.y)) + BH;
     // Nunca menor que 0,8: texto legível vale mais que caber tudo (dá para arrastar).
-    const k = Math.max(.8, Math.min(1.1, (w - 120) / (x1 - x0 || 1), (hh - 80) / (y1 - y0 || 1)));
-    this.v = { k, x: w / 2 - (x0 + x1) / 2 * k, y: (this.svg.id === 'g-arch' ? 40 : 0) + hh / 2 - (y0 + y1) / 2 * k };
-    this.apply(); this.fitted = true;
+    const k = Math.max(.65, Math.min(1.1, (w - 120) / (x1 - x0 || 1), (hh - 80) / (y1 - y0 || 1)));
+    this.v = { k, x: w / 2 - (x0 + x1) / 2 * k, y: (this.svg.id === 'g-arch' ? 36 : 0) + hh / 2 - (y0 + y1) / 2 * k };
+    this.apply(); this.fitted = true; this.userMoved = false;
   }
   select(id) {
     this.sel = id;
@@ -531,6 +569,7 @@ class GraphView {
 }
 
 const Ga = new GraphView($('#g-arch'), { editable: true });
+$('#fit').onclick = () => Ga.fit();
 const Gb = new GraphView($('#g-build'), { editable: false });
 Ga.onMove = (id, p) => invoke('arch_patch', { patches: [{ id, x: p.x, y: p.y }] }).then(a => { S.arch = a; }).catch(e => toast(String(e)));
 Ga.onSelect = Gb.onSelect = (id, el) => id ? showCard(id, el) : hideCard();
@@ -737,7 +776,7 @@ function showPermission(req) {
 async function send(text) {
   text = text.trim(); if (!text) return;
   if (!S.root) return toast('Abra um projeto primeiro');
-  S.msgs.push({ who: 'user', text }); render('transcript');
+  addMsg('m-user', esc(text));
   S.manual = false;
   // Novo pedido = novo recorte no Building (a arquitetura persistente continua).
   if (S.agent !== 'working') { S.turn = newTurn(); stepOfTool.clear(); S.todos = []; render('building'); }
@@ -746,12 +785,18 @@ async function send(text) {
 $('#composer').addEventListener('submit', e => {
   e.preventDefault();
   if (S.agent === 'working' && !$('#ask').value.trim()) return invoke('agent_control', { requestId: 'int-' + Date.now(), request: { subtype: 'interrupt' } });
-  const v = $('#ask').value; $('#ask').value = ''; send(v);
+  const v = ask.value; ask.value = ''; grow(); send(v);
 });
-$('#ask').addEventListener('input', e => { if (e.target.value === '/') { e.target.value = ''; openPalette(''); } });
+const ask = $('#ask');
+const grow = () => { ask.style.height = 'auto'; ask.style.height = Math.min(ask.scrollHeight, innerHeight * .3) + 'px'; };
+ask.addEventListener('input', e => { if (e.target.value === '/') { e.target.value = ''; openPalette(''); } grow(); });
+ask.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#composer').requestSubmit(); }
+});
 
 R.model = () => {
-  const m = S.models.find(m => m.resolvedModel === S.modelId || m.value === S.model);
+  // Antes do primeiro turno o claude ainda não disse o modelo: mostra o padrão da conta.
+  const m = S.models.find(m => m.resolvedModel === S.modelId || m.value === S.model) || (!S.modelId && S.models.find(m => m.value === 'default'));
   $('#mname').textContent = m ? m.displayName.replace(/\s*\(.*\)/, '') : (S.modelId || 'modelo').replace(/^claude-/, '');
 };
 $('#model').onclick = () => {
@@ -791,21 +836,122 @@ $('#pq').addEventListener('keydown', e => {
   if (e.key === 'Enter') runCommand(pItems[pIndex]);
 });
 document.querySelectorAll('.shortcuts [data-filter]').forEach(b => b.onclick = () => openPalette(b.dataset.filter));
-function closeOverlays() { ['#palette', '#sheet', '#models', '#transcript'].forEach(s => $(s).classList.add('hidden')); }
-addEventListener('pointerdown', e => { if (!e.target.closest('#palette, #sheet, #models, #model, #transcript, #caption, .shortcuts, #actions')) closeOverlays(); });
+function closeOverlays() { ['#palette', '#sheet', '#models'].forEach(s => $(s).classList.add('hidden')); }
+addEventListener('pointerdown', e => { if (!e.target.closest('#palette, #sheet, #models, #model, .shortcuts, #actions')) closeOverlays(); });
 
-// ---------- conversa (escondida por padrão: o centro é visual) ----------
-function md(s) {
-  return esc(s).replace(/```\w*\n([\s\S]*?)```/g, '<pre><code>$1</code></pre>').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+// ---------- conversa (sempre visível, incremental: nada é redesenhado) ----------
+function inline(t) {
+  return esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<i>$2</i>').replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" data-ext>$1</a>');
 }
-R.transcript = () => {
-  const last = [...S.msgs].reverse().find(m => m.who === 'bot');
-  $('#caption').textContent = last ? last.text.replace(/\s+/g, ' ').slice(0, 200) : '';
-  const t = $('#transcript'); if (t.classList.contains('hidden')) return;
-  t.innerHTML = S.msgs.slice(-80).map(m => `<div class="m-${m.who}">${m.who === 'bot' ? md(m.text) : esc(m.text)}</div>`).join('');
-  t.scrollTop = t.scrollHeight;
-};
-$('#caption').onclick = () => { $('#transcript').classList.toggle('hidden'); render('transcript'); };
+const LIST = /^\s*([-*+]|\d+[.)])\s+/;
+function md(src) {
+  const out = [], L = String(src).replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+  while (i < L.length) {
+    const l = L[i]; let m;
+    if (/^\s*```/.test(l)) { const buf = []; i++; while (i < L.length && !/^\s*```/.test(L[i])) buf.push(L[i++]); i++; out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`); continue; }
+    if ((m = l.match(/^(#{1,6})\s+(.*)/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
+    if (LIST.test(l)) {
+      const ordered = /^\s*\d/.test(l), items = [];
+      while (i < L.length && LIST.test(L[i])) items.push(L[i++].replace(LIST, '').replace(/^\[([ xX])\]\s*/, (_, c) => c.trim() ? '☑ ' : '☐ '));
+      out.push(`<${ordered ? 'ol' : 'ul'}>${items.map(x => `<li>${inline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`); continue;
+    }
+    if (/^>\s?/.test(l)) { const q = []; while (i < L.length && /^>\s?/.test(L[i])) q.push(L[i++].replace(/^>\s?/, '')); out.push(`<blockquote>${inline(q.join(' '))}</blockquote>`); continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{2,}/.test(L[i + 1] || '')) {
+      const row = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      const head = row(l); i += 2; const rows = [];
+      while (i < L.length && /^\s*\|.*\|\s*$/.test(L[i])) rows.push(row(L[i++]));
+      out.push(`<table><thead><tr>${head.map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`); continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const p = [];
+    while (i < L.length && L[i].trim() && !/^(#{1,6}\s|\s*```|>\s?)/.test(L[i]) && !LIST.test(L[i])) p.push(L[i++]);
+    if (!p.length) p.push(L[i++]); // linha que nenhuma regra consumiu
+    out.push(`<p>${inline(p.join('\n')).replace(/\n/g, '<br>')}</p>`);
+  }
+  return out.join('');
+}
+document.addEventListener('click', e => { const a = e.target.closest('a[data-ext]'); if (a) { e.preventDefault(); invoke('open_url', { url: a.getAttribute('href') }).catch(() => {}); } });
+
+const convo = $('#convo'), clist = $('#convo-list');
+if (store.get('convo-collapsed') === '1') convo.classList.add('collapsed');
+$('#convo-toggle').onclick = () => { store.set('convo-collapsed', convo.classList.toggle('collapsed') ? '1' : '0'); stick(true); };
+// Divisória entre o canvas e a conversa: arraste para dividir o espaço (fica salvo).
+(() => {
+  const saved = +store.get('convo-h');
+  if (saved) convo.style.setProperty('--convo-h', saved + 'px');
+  const sp = $('#splitter'); let start = null;
+  sp.addEventListener('pointerdown', e => { start = { y: e.clientY, h: convo.getBoundingClientRect().height }; sp.setPointerCapture(e.pointerId); sp.classList.add('drag'); document.body.classList.add('resizing'); });
+  sp.addEventListener('pointermove', e => {
+    if (!start) return;
+    const hgt = Math.round(Math.min(innerHeight * .7, Math.max(90, start.h + start.y - e.clientY)));
+    convo.style.setProperty('--convo-h', hgt + 'px');
+  });
+  sp.addEventListener('pointerup', () => { if (!start) return; start = null; sp.classList.remove('drag'); document.body.classList.remove('resizing'); store.set('convo-h', parseInt(getComputedStyle(convo).height)); });
+})();
+const nearBottom = () => clist.scrollHeight - clist.scrollTop - clist.clientHeight < 60;
+function stick(force) { if (force || stick.auto) clist.scrollTop = clist.scrollHeight; }
+clist.addEventListener('scroll', () => stick.auto = nearBottom(), { passive: true });
+stick.auto = true;
+function addMsg(cls, html) {
+  const el = h('div', cls, html); clist.append(el); convo.classList.remove('empty');
+  while (clist.childElementCount > 300) clist.firstElementChild.remove();
+  stick(); return el;
+}
+const TOOL_TARGET = i => i.command || i.pattern || i.url || i.query || i.description || '';
+function addTool(name, path, input) {
+  const target = path ? `<button data-open="${esc(path)}">${esc(path)}</button>` : `<span>${esc(String(TOOL_TARGET(input)).split('\n')[0].slice(0, 160))}</span>`;
+  const el = addMsg('m-tool', `<i class="st"></i><b>${esc(name)}</b>${target}`);
+  const b = el.querySelector('[data-open]'); if (b) b.onclick = () => openFile(b.dataset.open);
+  return el;
+}
+let live = null, liveRaf = 0;
+function liveText(t) {
+  if (!live) live = { el: addMsg('m-bot live', ''), text: '' };
+  live.text += t;
+  if (!liveRaf) liveRaf = requestAnimationFrame(() => { liveRaf = 0; if (live) { live.el.textContent = live.text; stick(); } });
+}
+function finalText(text) {
+  if (live) { live.el.className = 'm-bot'; live.el.innerHTML = md(text); live = null; }
+  else addMsg('m-bot', md(text));
+  stick();
+}
+function endLive() { if (live) { live.el.className = 'm-bot'; live.el.innerHTML = md(live.text); live = null; } }
+
+// ---------- visualizador de arquivos ----------
+const IMG = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i, MD = /\.(md|markdown|mdx)$/i;
+async function openFile(path, refresh = false) {
+  if (S.view !== 'file') { prevView = S.view; S.view = 'file'; document.body.dataset.view = 'file'; render('seg'); }
+  S.file = path;
+  document.querySelector('.row.sel')?.classList.remove('sel'); rowEls.get(path)?.classList.add('sel');
+  $('#file-path').textContent = path;
+  const g = S.git?.files?.[path];
+  $('#file-stat').innerHTML = g ? `${g.added ? `<span class="a">+${g.added}</span>` : ''}${g.deleted ? `<span class="d">−${g.deleted}</span>` : ''}` : '';
+  $('#file-map').classList.toggle('hidden', !CODE.test(path));
+  const body = $('#file-body'), keep = refresh ? body.scrollTop : 0;
+  if (!refresh) body.innerHTML = '<p class="muted">Carregando…</p>';
+  try {
+    if (IMG.test(path)) {
+      body.innerHTML = `<figure class="img-wrap"><img alt="${esc(path)}" src="${await invoke('read_image', { path })}"><figcaption></figcaption></figure>`;
+      const img = body.querySelector('img'); img.onload = () => body.querySelector('figcaption').textContent = `${img.naturalWidth} × ${img.naturalHeight}px`;
+    }
+    else {
+      const text = await invoke('read_file', { path });
+      if (S.file !== path) return;
+      if (MD.test(path)) body.innerHTML = `<article class="md">${md(text)}</article>`;
+      else {
+        const lines = text.split('\n'), n = Math.min(lines.length, 20000);
+        let gutter = ''; for (let k = 1; k <= n; k++) gutter += k + '\n';
+        body.innerHTML = `<div class="code"><pre class="gutter">${gutter}</pre><pre class="src"><code>${esc(lines.slice(0, n).join('\n'))}</code></pre></div>${lines.length > n ? `<p class="muted">Mostrando ${n} de ${lines.length} linhas.</p>` : ''}`;
+      }
+    }
+    body.scrollTop = keep;
+  } catch (e) { body.innerHTML = `<p class="empty">${esc(String(e))}</p>`; }
+}
+$('#file-close').onclick = () => go(prevView);
+$('#file-map').onclick = () => { const p = S.file; go('architecture'); setTimeout(() => focusFile(p), 300); };
 
 // ---------- git, servidor local e deploy ----------
 function sheet(html) { const s = $('#sheet'); s.innerHTML = html; s.classList.remove('hidden'); return s; }
@@ -877,5 +1023,10 @@ function toast(text) { toastHtml(esc(text), 4500); }
 // ---------- início ----------
 setAgent('sleeping');
 render('seg', 'idle', 'building', 'decision', 'git');
-const last = store.get('last-project');
-if (last && T) openProject(last);
+// Pasta da linha de comando tem prioridade; senão, o último projeto aberto.
+(async () => {
+  if (!T) return;
+  const arg = await invoke('initial_project').catch(() => null);
+  const last = arg || store.get('last-project');
+  if (last) openProject(last);
+})();

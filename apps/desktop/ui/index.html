@@ -76,6 +76,7 @@
         <svg class="graph" id="g-arch"></svg>
         <div class="canvas-bar">
           <div class="seg small" id="level"><button data-l="modules" class="press on">Módulos</button><button data-l="system" class="press">Sistema</button></div>
+          <button class="icon-btn press" id="fit" title="Enquadrar tudo"><svg viewBox="0 0 20 20"><path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4"/></svg></button>
           <button class="btn ghost press hidden" id="review"></button>
         </div>
         <div class="graph-legend">
@@ -86,19 +87,32 @@
       </div>
       <div class="popover node-card glass hidden" id="ncard"></div>
 
+      <!-- ARQUIVO -->
+      <div class="state" id="s-file">
+        <header class="file-head">
+          <button class="icon-btn press" id="file-close" title="Fechar (Esc)"><svg viewBox="0 0 20 20"><path d="M12 5l-5 5 5 5"/></svg></button>
+          <code id="file-path"></code><span class="stat" id="file-stat"></span>
+          <button class="btn ghost press" id="file-map">Ver no mapa</button>
+        </header>
+        <div id="file-body"></div>
+      </div>
+
       <!-- DECISION -->
       <div class="state" id="s-decision">
         <div id="decision"></div>
       </div>
     </section>
 
+    <section class="convo empty" id="convo">
+      <div class="splitter" id="splitter" title="Arraste para redimensionar"></div>
+      <button class="convo-toggle press" id="convo-toggle" title="Recolher ou expandir a conversa"><svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg></button>
+      <div class="convo-list" id="convo-list"></div>
+    </section>
     <div class="dock">
       <div class="permission glass hidden" id="perm"></div>
-      <button class="caption" id="caption" title="Ver conversa"></button>
-      <div class="transcript glass hidden" id="transcript"></div>
       <form class="composer glass" id="composer">
         <button type="button" class="model press" id="model" title="Trocar modelo (/model)"><span class="claude-ico"></span><span id="mname">modelo</span></button>
-        <input id="ask" placeholder="Como posso ajudar no seu projeto?" autocomplete="off" spellcheck="false">
+        <textarea id="ask" rows="1" placeholder="Como posso ajudar no seu projeto?  (Enter envia, Shift+Enter quebra linha)" autocomplete="off" spellcheck="false"></textarea>
         <button class="send press" id="send" aria-label="Enviar"><svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg></button>
       </form>
       <div class="popover glass hidden" id="models"></div>
