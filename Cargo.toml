@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/sapo-core"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/tuninhoXP/senhor-sapo-code"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"

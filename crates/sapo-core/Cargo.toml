@@ -1,0 +1,16 @@
+[package]
+name = "sapo-core"
+version = "0.1.0"
+description = "Núcleo do Senhor Sapo Code: conversa com o CLI claude via stream-json"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "sync", "rt", "macros"] }
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+tempfile = "3"
