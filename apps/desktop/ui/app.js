@@ -269,7 +269,7 @@ function setAgent(s) {
   $('#astate span').textContent = AGENT_LABEL[s] || s;
   $('#send').innerHTML = s === 'working'
     ? '<svg viewBox="0 0 20 20"><rect x="6" y="6" width="8" height="8" rx="1.5"/></svg>'
-    : '<svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg>';
+    : '<svg viewBox="0 0 20 20"><path d="M3.5 10L16.5 4l-3.2 12.5-3.6-4.6z"/><path d="M9.7 11.9L16.5 4"/></svg>';
 }
 // ---------- turno atual (recorte do Building) ----------
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|rs|py)$/;
@@ -686,7 +686,7 @@ $('#review').onclick = () => {
 function progressHtml(items) {
   if (S.todos.length) {
     const pct = Math.round(items.filter(i => i.st === 'done').length / items.length * 100);
-    return `<div class="pbar"><i style="width:${pct}%"></i></div>`;
+    return `<div class="pbar"><i style="--p:${pct / 100}"></i></div>`;
   }
   return `<div class="pseg">${items.map(i => `<i class="${i.st}"></i>`).join('')}</div>`;
 }
@@ -869,6 +869,7 @@ async function send(text) {
   // Novo pedido = novo recorte no Building (a arquitetura persistente continua).
   S.dismissed = false;
   if (S.agent !== 'working') { S.turn = newTurn(); stepOfTool.clear(); S.todos = []; R.building.n = 0; S.turnStart = Date.now(); S.ttft = null; render('building'); }
+  const sb = $('#send'); sb.classList.remove('go'); void sb.offsetWidth; sb.classList.add('go');
   showTyping();
   try { await invoke('agent_send', { text }); } catch (e) { hideTyping(); toast(String(e)); }
 }

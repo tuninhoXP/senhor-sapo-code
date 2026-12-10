@@ -171,7 +171,7 @@ body[data-view="building"] #s-building, body[data-view="architecture"] #s-archit
 .progress { width: 220px; height: 3px; border-radius: 2px; background: var(--code-bg); overflow: hidden; position: relative; }
 .progress i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 2px; transition: width .6s var(--spring); }
 .progress.indeterminate i { width: 100%; opacity: .35; }
-@keyframes indet { from { left: -30%; } to { left: 100%; } }
+@keyframes indet { from { transform: translateX(-100%); } to { transform: translateX(330%); } }
 .progress.off { visibility: hidden; }
 .build-foot { position: relative; z-index: 1; padding: 0 28px 14px; display: grid; gap: 10px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -654,3 +654,7 @@ button.copy.done { color: var(--frog); opacity: 1; }
 .m-text.arrive { transform-origin: 0% 100%; animation: bubblein .42s cubic-bezier(.2, 1.35, .4, 1) 1; }
 @keyframes bubblein { 0% { opacity: 0; transform: translateY(8px) scale(.85); } 60% { opacity: 1; } }
 .typing { transform-origin: 0% 100%; animation: bubblein .3s cubic-bezier(.2, 1.35, .4, 1) 1; }
+
+/* barras animam por transform (GPU), sem recalcular layout */
+.pbar i { width: 100%; transform: scaleX(var(--p, 0)); transform-origin: left; transition: transform .45s cubic-bezier(.3, 1.2, .5, 1); }
+.pseg i { transition: background-color .3s ease-out; }
