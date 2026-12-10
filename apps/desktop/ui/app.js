@@ -1262,23 +1262,35 @@ pmode.onchange = () => {
   invoke('agent_control', { requestId: 'mode-' + Date.now(), request: { subtype: 'set_permission_mode', mode: pmode.value } }).catch(e => toast(String(e)));
 };
 
-// ---------- sidebars arrastáveis (como no Claude) ----------
+// ---------- sidebars arrastáveis até sumir (como no Claude) ----------
+// Abaixo de 120 px recolhe; a alça fica na borda da janela para reabrir. ⌘B (esquerda) e ⌘⌥B (direita).
 (() => {
   const app = $('.app'), root = document.documentElement;
-  const w = { l: +store.get('w-left') || 248, r: +store.get('w-right') || 300 };
-  const apply = () => { root.style.setProperty('--w-left', w.l + 'px'); root.style.setProperty('--w-right', w.r + 'px'); };
+  const DEF = { l: 248, r: 300 }, MAX = { l: 420, r: 520 }, MIN = { l: 180, r: 220 }, COLLAPSE = 120;
+  const key = s => s === 'l' ? 'w-left' : 'w-right';
+  const w = { l: +(store.get('w-left') ?? DEF.l), r: +(store.get('w-right') ?? DEF.r) };
+  const last = { l: w.l || DEF.l, r: w.r || DEF.r }; // largura para reabrir
+  const apply = () => {
+    root.style.setProperty('--w-left', w.l + 'px'); root.style.setProperty('--w-right', w.r + 'px');
+    document.body.classList.toggle('collapsed-l', w.l === 0); document.body.classList.toggle('collapsed-r', w.r === 0);
+  };
+  const save = s => store.set(key(s), w[s]);
+  const toggle = s => { if (w[s]) { last[s] = w[s]; w[s] = 0; } else w[s] = last[s] || DEF[s]; apply(); save(s); };
   apply();
-  for (const [side, el] of [['l', $('#lside')], ['r', $('#rside')]]) {
-    const grip = h('div', `grip grip-${side}`); grip.title = 'Arraste para redimensionar · duplo clique volta ao padrão'; el.append(grip);
+  for (const side of ['l', 'r']) {
+    const grip = h('div', `grip grip-${side}`); grip.title = 'Arraste para redimensionar ou esconder · duplo clique alterna'; app.append(grip);
     let start = null;
     grip.addEventListener('pointerdown', e => { start = { x: e.clientX, w: w[side] }; try { grip.setPointerCapture(e.pointerId); } catch {} document.body.classList.add('resizing-x'); });
     grip.addEventListener('pointermove', e => {
       if (!start) return;
-      const d = side === 'l' ? e.clientX - start.x : start.x - e.clientX;
-      w[side] = Math.round(Math.min(side === 'l' ? 420 : 520, Math.max(side === 'l' ? 180 : 220, start.w + d)));
+      const want = start.w + (side === 'l' ? e.clientX - start.x : start.x - e.clientX);
+      w[side] = want < COLLAPSE ? 0 : Math.round(Math.min(MAX[side], Math.max(MIN[side], want)));
       apply();
     });
-    grip.addEventListener('pointerup', () => { if (!start) return; start = null; document.body.classList.remove('resizing-x'); store.set(side === 'l' ? 'w-left' : 'w-right', w[side]); });
-    grip.addEventListener('dblclick', () => { w[side] = side === 'l' ? 248 : 300; apply(); store.set(side === 'l' ? 'w-left' : 'w-right', w[side]); });
+    grip.addEventListener('pointerup', () => { if (!start) return; start = null; document.body.classList.remove('resizing-x'); if (w[side]) last[side] = w[side]; save(side); });
+    grip.addEventListener('dblclick', () => toggle(side));
   }
+  addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); toggle(e.altKey ? 'r' : 'l'); }
+  });
 })();

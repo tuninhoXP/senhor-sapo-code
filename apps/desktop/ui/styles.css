@@ -509,11 +509,14 @@ pre:hover > button.copy, .m-text:hover > button.copy-msg { opacity: 1; }
   .rside { display: none; }
 }
 
-/* Sidebars arrastáveis */
-.sidebar, .rside { position: relative; }
-.grip { position: absolute; top: 0; bottom: 0; width: 7px; z-index: 5; cursor: col-resize; }
-.grip-l { right: -4px; } .grip-r { left: -4px; }
-.grip:hover, body.resizing-x .grip { background: linear-gradient(90deg, transparent 3px, var(--frog) 3px 4px, transparent 4px); }
+/* Sidebars arrastáveis até sumir: as alças ficam na janela (sobrevivem à sidebar recolhida). */
+.app { position: relative; }
+.grip { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 30; cursor: col-resize; }
+.grip-l { left: calc(var(--w-left, 248px) - 4px); } .grip-r { right: calc(var(--w-right, 300px) - 4px); }
+.sidebar, .rside { min-width: 0; overflow: hidden; }
+body.collapsed-l .sidebar, body.collapsed-r .rside { visibility: hidden; padding: 0; box-shadow: none; }
+body.collapsed-l .grip-l { left: 0; } body.collapsed-r .grip-r { right: 0; }
+.grip:hover, body.resizing-x .grip { background: linear-gradient(90deg, transparent 3px, var(--frog) 3px 5px, transparent 5px); }
 body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select: none !important; }
 /* Modo de permissão no composer */
 .pmode { border: 0; outline: 0; background: var(--code-bg); color: var(--fg-2); border-radius: 11px; padding: 7px 8px; font: inherit; font-size: 12px; align-self: flex-end; }
