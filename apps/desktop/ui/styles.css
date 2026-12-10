@@ -131,14 +131,14 @@ body[data-view="idle"] #s-idle { display: flex; flex-direction: column; align-it
 body[data-agent="working"] .mascot { animation-duration: 1.6s, 9s; }
 .mascot.cheer { animation: cheer .9s var(--spring); }
 @keyframes cheer { 30% { transform: translateY(-22px) rotate(-6deg) scale(1.05); } 60% { transform: translateY(0) rotate(4deg); } }
-.orbit { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
-.orb { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px; display: grid; place-items: center; border-radius: 12px; pointer-events: auto; will-change: transform; contain: layout paint;
-  background: var(--card); box-shadow: 0 0 0 1px var(--line), 0 6px 16px rgba(0,0,0,.14); }
-.orb .ico { transition: transform .35s var(--spring), background-color .3s; }
-.orb:hover .ico { transform: scale(1.18); }
-.ico { width: 18px; height: 18px; background: var(--fg-2); -webkit-mask: var(--m) center/contain no-repeat; mask: var(--m) center/contain no-repeat; transition: background-color .3s; }
-.orb:hover .ico, .orb.lit .ico { background: var(--c); }
-.orb.lit { box-shadow: 0 0 0 2px var(--c), 0 6px 16px rgba(0,0,0,.14); }
+/* Stack do projeto: faixa fixa na sidebar, abaixo do git (sem animação contínua). */
+.stackbar { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 4px 8px; margin: 0 2px 6px; border-top: 1px solid var(--line); }
+.stackbar:empty { display: none; }
+.stackbar .ico { width: 16px; height: 16px; background: var(--fg-3); -webkit-mask: var(--m) center/contain no-repeat; mask: var(--m) center/contain no-repeat; transition: background-color .25s; }
+.chip-ico { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; transition: background-color .2s; }
+.chip-ico:hover { background: var(--hover); }
+.chip-ico:hover .ico, .chip-ico.lit .ico { background: var(--c); }
+.chip-ico.lit { background: color-mix(in srgb, var(--c) 14%, transparent); }
 .idle-hint { color: var(--fg-3); margin-top: 4px; }
 
 /* Canvas compartilhado (Building + Architecture) */
@@ -385,6 +385,7 @@ body[data-view="file"] #s-file { display: flex; flex-direction: column; animatio
 
 /* Janelas estreitas: menos cromo em volta do canvas. */
 @media (max-width: 1100px) {
+  .agent-state span { display: none; }
   .graph-legend { display: none; }
   .app { grid-template-columns: 220px 1fr; }
   .state { padding-left: 16px; padding-right: 16px; }

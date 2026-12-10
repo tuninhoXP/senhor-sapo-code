@@ -187,50 +187,24 @@ function readable(hex) {
   const n = parseInt(hex.slice(1), 16), l = (0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
   return (darkMQ.matches ? l < .28 : l > .9) ? 'var(--fg)' : hex;
 }
-function orb(t) {
-  const el = h('div', 'orb', `<span class="ico"></span>`);
+// Stack detectada nos manifestos: ícones fixos na sidebar. Acendem quando o agente mexe no manifesto.
+function stackIcon(t) {
+  const el = h('button', 'chip-ico press', `<span class="ico"></span>`);
   el.style.setProperty('--m', `url(${iconUrl(t.icon)})`);
   el.style.setProperty('--c', readable(COLORS[t.icon]));
+  el.dataset.icon = t.icon; el.setAttribute('aria-label', `${t.name} (${t.source})`);
   el.onmouseenter = e => tipShow(e, `${esc(t.name)}<small>${esc(t.source)} · ${t.kind === 'infra' ? 'infra' : 'stack'}</small>`);
   el.onmousemove = tipMove; el.onmouseleave = tipHide;
-  el.onclick = () => { const f = t.source; if (S.tree.some(e => e.path === f)) focusFile(f); };
+  el.onclick = () => { tipHide(); if (S.tree.some(e => e.path === t.source)) openFile(t.source); };
   return el;
 }
-let orbs = [], angle = 0, orbitHover = false;
-let orbKey = '';
+let stackKey = '';
 R.idle = () => {
   const key = S.stack.map(t => t.icon).join() + '|' + Object.keys(COLORS).length;
-  if (key !== orbKey) {
-    orbKey = key;
-    const o = $('#orbit'); o.replaceChildren(); orbs = [];
-    S.stack.forEach(t => { const el = orb(t); el.dataset.icon = t.icon; o.append(el); orbs.push(el); });
-    placeOrbs(); // já nascem na órbita, sem empilhar no centro
-  }
-  $('#idle-hint').textContent = !S.root ? 'Abra um projeto para começar.' : S.stack.length ? '' : 'Nenhuma tecnologia detectada nos manifestos deste projeto.';
+  if (key !== stackKey) { stackKey = key; $('#stackbar').replaceChildren(...S.stack.map(stackIcon)); }
+  $('#idle-hint').textContent = !S.root ? 'Abra um projeto para começar.' : '';
   litOrbs();
 };
-$('#orbit').addEventListener('mouseover', () => orbitHover = true);
-$('#orbit').addEventListener('mouseout', () => orbitHover = false);
-// Só anima quando a vista Idle está visível e a janela está em foco.
-function tick() {
-  if (S.view === 'idle' && !document.hidden && orbs.length) {
-    if (!orbitHover && !reduced.matches) angle += S.agent === 'working' ? .004 : .0012;
-    placeOrbs();
-  }
-  requestAnimationFrame(tick);
-}
-function placeOrbs() {
-  {
-    const n = orbs.length, rx = 205, ry = 150;
-    for (let i = 0; i < n; i++) {
-      const a = angle + (i / n) * Math.PI * 2, y = Math.sin(a);
-      orbs[i].style.transform = `translate3d(${(Math.cos(a) * rx).toFixed(1)}px, ${(y * ry).toFixed(1)}px, 0) scale(${(.86 + .14 * (y + 1) / 2).toFixed(3)})`;
-      const z = y > 0 ? '3' : '1';
-      if (orbs[i].style.zIndex !== z) orbs[i].style.zIndex = z;
-    }
-  }
-}
-requestAnimationFrame(tick);
 const mascot = $('#mascot');
 let lastMouse = null, mouseRaf = 0;
 addEventListener('mousemove', e => {
@@ -248,7 +222,7 @@ function cheer() { const m = $('#mascot-img'); m.classList.remove('cheer'); void
 // Ícone da stack acende quando o agente mexe no manifesto dela.
 function litOrbs() {
   const recent = [...S.files].filter(([, f]) => Date.now() - f.at < 15000 && f.op !== 'read').map(([p]) => p);
-  for (const el of orbs) {
+  for (const el of document.querySelectorAll('#stackbar .chip-ico')) {
     const t = S.stack.find(t => t.icon === el.dataset.icon);
     el.classList.toggle('lit', !!t && recent.includes(t.source));
   }
