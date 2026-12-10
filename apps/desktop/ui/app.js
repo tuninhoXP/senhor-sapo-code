@@ -14,7 +14,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 const S = {
   root: null, tree: [], git: null, stack: [], dev: null, deploy: null,
-  view: 'idle', manual: false,
+  view: 'none', manual: false, dismissed: false,
   agent: 'sleeping', models: [], model: null, commands: [],
   tools: new Map(),          // tool_use_id -> {name, input, kind, ref}
   files: new Map(),          // caminho relativo -> {op, at}
@@ -23,7 +23,7 @@ const S = {
   arch: null, msgs: [], tasks: {}, turn: null,
 };
 let COLORS = {};
-fetch('icons/colors.json').then(r => r.json()).then(c => { COLORS = c; render('idle'); }).catch(() => {});
+fetch('icons/colors.json').then(r => r.json()).then(c => { COLORS = c; render('stack'); }).catch(() => {});
 
 // ---------- render em lote (1x por frame) ----------
 const dirty = new Set();
@@ -50,34 +50,38 @@ function moduleOf(path) {
   return MODULE_ROOTS.includes(parts[0]) ? parts[0] + '/' + parts[1] : parts[0];
 }
 
-// ---------- estados (Idle / Building / Architecture / Decision) ----------
-const VIEWS = ['idle', 'building', 'architecture', 'decision'];
-let prevView = 'idle';
+// ---------- painel contextual (Building / Architecture / Decision / arquivo) ----------
+// Sem abas: o chat ocupa o centro e o painel abre sozinho quando faz sentido.
+const PANEL_TITLE = { building: 'Construindo', architecture: 'Arquitetura', decision: 'Decisão' };
+let prevView = 'none';
 function go(view, manual = true) {
   if (view === S.view) return;
   if (S.view === 'file') { S.file = null; document.querySelector('.row.sel')?.classList.remove('sel'); }
   S.view = view; if (manual) S.manual = true;
-  // Troca instantânea: sem foto da página (view transition) nem animação de entrada.
-  document.body.dataset.view = view; render('seg', view);
-  // A arquitetura só é recalculada quando o projeto muda (abrir, fim de turno, arquivos novos),
-  // nunca na troca de aba.
+  document.body.dataset.view = view; render('panel');
   if (view === 'architecture') { if (!S.arch) archSync(); render('arch'); }
   if (view === 'building') render('building');
 }
-$('#seg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (v) go(v); });
+function closePanel() { S.dismissed = S.agent === 'working'; go('none'); }
+$('#panel-close').onclick = closePanel;
+$('#open-arch').onclick = () => go(S.view === 'architecture' ? 'none' : 'architecture');
+$('#thinking').onclick = () => go('building');
 addEventListener('keydown', e => {
-  if ((e.metaKey || e.ctrlKey) && /^[1-4]$/.test(e.key)) { e.preventDefault(); go(VIEWS[+e.key - 1]); }
+  const k = { '1': 'building', '2': 'architecture', '3': 'decision' }[e.key];
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && k) { e.preventDefault(); go(S.view === k ? 'none' : k); }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(''); }
-  if (e.key === 'Escape') { if (S.view === 'file' && !document.querySelector('#palette:not(.hidden), #sheet:not(.hidden)')) go(prevView); closeOverlays(); }
+  if (e.key === 'Escape') {
+    const overlay = document.querySelector('#palette:not(.hidden), #sheet:not(.hidden), #models:not(.hidden)');
+    if (!overlay && S.view !== 'none') S.view === 'file' && prevView !== 'none' ? go(prevView) : closePanel();
+    closeOverlays();
+  }
 });
 
 const R = {};
-R.seg = () => {
-  document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.v === S.view));
-  const on = $(`#seg button[data-v="${S.view}"]`), pill = $('#segpill');
-  pill.style.opacity = on ? 1 : 0;
-  if (on) { pill.style.left = on.offsetLeft + 'px'; pill.style.width = on.offsetWidth + 'px'; }
-  $('#dbadge').classList.toggle('on', S.decisions.length > 0);
+R.panel = () => {
+  if (S.view !== 'file') $('#panel-title').textContent = PANEL_TITLE[S.view] || '';
+  if (S.view !== 'file') $('#file-stat').innerHTML = '';
+  $('#file-map').classList.toggle('hidden', S.view !== 'file' || !CODE.test(S.file || ''));
 };
 
 // ---------- projeto ----------
@@ -94,8 +98,8 @@ async function openProject(path) {
     Gb.fitted = Ga.fitted = false;
     store.set('last-project', p.root);
     $('#pname').textContent = p.name;
-    $('#convo-list').replaceChildren(); $('#convo').classList.add('empty'); live = null; botBody = null;
-    render('tree', 'git', 'idle', 'building', 'decision', 'seg');
+    $('#convo-list').replaceChildren(); $('#convo').classList.remove('has'); live = null; botBody = null;
+    render('tree', 'git', 'stack', 'building', 'decision', 'panel', 'convo');
     archSync();
   } catch (e) { toast(String(e)); }
 }
@@ -201,26 +205,11 @@ function stackIcon(t) {
   return el;
 }
 let stackKey = '';
-R.idle = () => {
+R.stack = () => {
   const key = S.stack.map(t => t.icon).join() + '|' + Object.keys(COLORS).length;
   if (key !== stackKey) { stackKey = key; $('#stackbar').replaceChildren(...S.stack.map(stackIcon)); }
-  $('#idle-hint').textContent = !S.root ? 'Abra um projeto para começar.' : '';
   litOrbs();
 };
-const mascot = $('#mascot');
-let lastMouse = null, mouseRaf = 0;
-addEventListener('mousemove', e => {
-  if (reduced.matches || S.view !== 'idle') return;
-  lastMouse = e;
-  if (mouseRaf) return;
-  mouseRaf = requestAnimationFrame(() => {
-    mouseRaf = 0;
-    const r = mascot.getBoundingClientRect();
-    const dx = (lastMouse.clientX - (r.left + r.width / 2)) / innerWidth, dy = (lastMouse.clientY - (r.top + r.height / 2)) / innerHeight;
-    mascot.style.transform = `perspective(600px) rotateY(${dx * 14}deg) rotateX(${-dy * 10}deg) translate(${dx * 10}px, ${dy * 6}px)`;
-  });
-}, { passive: true });
-function cheer() { const m = $('#mascot-img'); m.classList.remove('cheer'); void m.offsetWidth; m.classList.add('cheer'); setTimeout(() => m.classList.remove('cheer'), 1000); }
 // Ícone da stack acende quando o agente mexe no manifesto dela.
 function litOrbs() {
   const recent = [...S.files].filter(([, f]) => Date.now() - f.at < 15000 && f.op !== 'read').map(([p]) => p);
@@ -342,7 +331,8 @@ function onToolUse({ id, name, input }) {
   else if (name === 'TodoWrite') S.todos = (input.todos || []).map(x => ({ content: x.content, status: x.status, active: x.activeForm }));
   S.tools.set(id, t);
   if (name !== 'TodoWrite') t.msg = addTool(name, path, input);
-  if (!S.manual && S.view === 'idle' && name !== 'AskUserQuestion') go('building', false);
+  // Abre o Building sozinho quando o agente começa a mexer em código (respeita se você fechou).
+  if (!S.dismissed && S.view === 'none' && name !== 'AskUserQuestion' && t.kind !== 'other' && !(t.kind === 'file' && S.files.get(t.ref)?.op === 'read')) go('building', false);
   render('building', 'git', 'arch'); litOrbs();
 }
 
@@ -378,7 +368,7 @@ function endTurn() {
     for (const d of decisions) for (const id of S.turn.blocks) if (ids.has(id)) patches.push({ id, decision: d });
     if (patches.length) invoke('arch_patch', { patches }).then(a => { S.arch = a; render('arch'); }).catch(() => {});
   });
-  endLive(); cheer(); render('building');
+  endLive(); render('building');
 }
 
 // ---------- arquitetura persistente ----------
@@ -556,11 +546,11 @@ class GraphView {
     this.fitIds = ids;
     const ps = [...this.pos].filter(([id]) => !ids || ids.has(id)).map(([, p]) => p); if (!ps.length) return;
     // Desconta a faixa do composer, que flutua sobre a parte de baixo do canvas.
-    const w = this.host.clientWidth || 900, hh = (this.host.clientHeight || 500) - (this.svg.id === 'g-arch' ? 70 : 10);
+    const w = this.host.clientWidth || 900, hh = (this.host.clientHeight || 500) - 10;
     const x0 = Math.min(...ps.map(p => p.x)), x1 = Math.max(...ps.map(p => p.x)) + BW, y0 = Math.min(...ps.map(p => p.y)), y1 = Math.max(...ps.map(p => p.y)) + BH;
     // Nunca menor que 0,8: texto legível vale mais que caber tudo (dá para arrastar).
     const k = Math.max(.5, Math.min(1.1, (w - 120) / (x1 - x0 || 1), (hh - 80) / (y1 - y0 || 1)));
-    this.v = { k, x: w / 2 - (x0 + x1) / 2 * k, y: (this.svg.id === 'g-arch' ? 36 : 0) + hh / 2 - (y0 + y1) / 2 * k };
+    this.v = { k, x: w / 2 - (x0 + x1) / 2 * k, y: hh / 2 - (y0 + y1) / 2 * k };
     this.apply(); this.fitted = true; this.userMoved = false;
   }
   select(id) {
@@ -631,6 +621,7 @@ R.building = () => {
   const done = S.todos.filter(t => t.status === 'completed').length, doing = S.todos.find(t => t.status === 'in_progress');
   const running = tn.steps.findLast?.(s => s.status === 'running');
   $('#task').textContent = doing?.active || doing?.content || running?.label || (working ? 'Pensando…' : has ? 'Concluído' : 'Nada sendo construído agora');
+  $('#thinking-text').textContent = working ? (doing?.active || running?.label || 'pensando…') : '';
   const prog = $('#progress');
   prog.className = 'progress' + (S.todos.length ? '' : working ? ' indeterminate' : ' off');
   $('#prog').style.width = S.todos.length ? (done / S.todos.length * 100) + '%' : '';
@@ -719,9 +710,9 @@ function showCard(id, el) {
 function onPermission(req) {
   if (req.tool_name === 'AskUserQuestion') {
     S.decisions.push({ req, picks: {}, other: {} });
-    if (!S.manual || S.view === 'idle' || S.view === 'building') go('decision', false);
+    go('decision', false); // decisão é importante: sempre aparece
     toast('O agente precisa de uma decisão sua');
-    return render('decision', 'seg');
+    return render('decision', 'panel');
   }
   showPermission(req);
 }
@@ -762,12 +753,13 @@ R.decision = () => {
     const notes = Object.entries(answers).map(([q, a]) => `${q} → ${a}`).join(' · ');
     (S.turn.decisionNotes ||= []).push(notes); // gravada nos blocos do turno quando ele terminar
     invoke('agent_decide', { decision: { request_id: d.req.request_id, allow: true, updated_input: { ...d.req.input, answers } } }).catch(e => toast(String(e)));
-    S.decisions.shift(); render('decision', 'seg');
-    if (!S.decisions.length && S.agent === 'working') go('building', false);
+    S.decisions.shift(); render('decision');
+    if (!S.decisions.length) go(S.agent === 'working' && !S.dismissed ? 'building' : 'none', false);
   };
   $('#d-deny').onclick = () => {
     invoke('agent_decide', { decision: { request_id: d.req.request_id, allow: false, message: 'O usuário preferiu que você decida com base no seu melhor julgamento. Explique a escolha.' } });
-    S.decisions.shift(); render('decision', 'seg');
+    S.decisions.shift(); render('decision');
+    if (!S.decisions.length) go(S.agent === 'working' && !S.dismissed ? 'building' : 'none', false);
   };
 };
 
@@ -791,6 +783,7 @@ async function send(text) {
   addMsg('m-user', esc(text));
   S.manual = false;
   // Novo pedido = novo recorte no Building (a arquitetura persistente continua).
+  S.dismissed = false;
   if (S.agent !== 'working') { S.turn = newTurn(); stepOfTool.clear(); S.todos = []; render('building'); }
   try { await invoke('agent_send', { text }); } catch (e) { toast(String(e)); }
 }
@@ -888,20 +881,18 @@ function md(src) {
 document.addEventListener('click', e => { const a = e.target.closest('a[data-ext]'); if (a) { e.preventDefault(); invoke('open_url', { url: a.getAttribute('href') }).catch(() => {}); } });
 
 const convo = $('#convo'), clist = $('#convo-list');
-if (store.get('convo-collapsed') === '1') convo.classList.add('collapsed');
-$('#convo-toggle').onclick = () => { store.set('convo-collapsed', convo.classList.toggle('collapsed') ? '1' : '0'); stick(true); };
-// Divisória entre o canvas e a conversa: arraste para dividir o espaço (fica salvo).
+R.convo = () => { $('#convo-empty').textContent = !S.root ? 'Abra um projeto para começar.' : 'Como posso ajudar no seu projeto?'; };
+// Divisória entre o painel e a conversa: arraste para dividir o espaço (fica salvo).
 (() => {
-  const saved = +store.get('convo-h');
-  if (saved) convo.style.setProperty('--convo-h', saved + 'px');
+  const panel = $('#panel'), saved = +store.get('panel-h');
+  if (saved) panel.style.setProperty('--panel-h', saved + 'px');
   const sp = $('#splitter'); let start = null;
-  sp.addEventListener('pointerdown', e => { start = { y: e.clientY, h: convo.getBoundingClientRect().height }; try { sp.setPointerCapture(e.pointerId); } catch {} sp.classList.add('drag'); document.body.classList.add('resizing'); });
+  sp.addEventListener('pointerdown', e => { start = { y: e.clientY, h: panel.getBoundingClientRect().height }; try { sp.setPointerCapture(e.pointerId); } catch {} sp.classList.add('drag'); document.body.classList.add('resizing'); });
   sp.addEventListener('pointermove', e => {
     if (!start) return;
-    const hgt = Math.round(Math.min(innerHeight * .7, Math.max(90, start.h + start.y - e.clientY)));
-    convo.style.setProperty('--convo-h', hgt + 'px');
+    panel.style.setProperty('--panel-h', Math.round(Math.min(innerHeight * .75, Math.max(160, start.h + e.clientY - start.y))) + 'px');
   });
-  sp.addEventListener('pointerup', () => { if (!start) return; start = null; sp.classList.remove('drag'); document.body.classList.remove('resizing'); store.set('convo-h', parseInt(getComputedStyle(convo).height)); });
+  sp.addEventListener('pointerup', () => { if (!start) return; start = null; sp.classList.remove('drag'); document.body.classList.remove('resizing'); store.set('panel-h', Math.round(panel.getBoundingClientRect().height)); });
 })();
 const nearBottom = () => clist.scrollHeight - clist.scrollTop - clist.clientHeight < 60;
 function stick(force) { if (force || stick.auto) clist.scrollTop = clist.scrollHeight; }
@@ -910,7 +901,7 @@ stick.auto = true;
 // Cada resposta do agente vira um bloco com o avatar do sapo; texto e ferramentas entram nele.
 let botBody = null;
 function append(el) {
-  clist.append(el); convo.classList.remove('empty');
+  clist.append(el); convo.classList.add('has');
   while (clist.childElementCount > 200) clist.firstElementChild.remove();
   stick(); return el;
 }
@@ -945,6 +936,7 @@ function addTool(name, path, input) {
 }
 // Resultado da ferramenta: status e um resumo curto do que voltou (sem despejar o conteúdo).
 function toolDone(el, name, text, isError) {
+  text = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''); // sem códigos de cor do terminal
   el.querySelector('.st').className = 'st ' + (isError ? 'fail' : 'ok');
   const meta = el.querySelector('.meta'), lines = text.split('\n').filter(l => l.trim());
   if (name === 'Read') meta.textContent = `${lines.length} linhas`;
@@ -967,13 +959,12 @@ function endLive() { if (live) { live.el.className = 'm-text'; live.el.innerHTML
 // ---------- visualizador de arquivos ----------
 const IMG = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i, MD = /\.(md|markdown|mdx)$/i;
 async function openFile(path, refresh = false) {
-  if (S.view !== 'file') { prevView = S.view; S.view = 'file'; document.body.dataset.view = 'file'; render('seg'); }
+  if (S.view !== 'file') { prevView = S.view; S.view = 'file'; document.body.dataset.view = 'file'; }
   S.file = path;
   document.querySelector('.row.sel')?.classList.remove('sel'); rowEls.get(path)?.classList.add('sel');
-  $('#file-path').textContent = path;
+  $('#panel-title').textContent = path; render('panel');
   const g = S.git?.files?.[path];
   $('#file-stat').innerHTML = g ? `${g.added ? `<span class="a">+${g.added}</span>` : ''}${g.deleted ? `<span class="d">−${g.deleted}</span>` : ''}` : '';
-  $('#file-map').classList.toggle('hidden', !CODE.test(path));
   const body = $('#file-body'), keep = refresh ? body.scrollTop : 0;
   if (!refresh) body.innerHTML = '<p class="muted">Carregando…</p>';
   try {
@@ -994,7 +985,6 @@ async function openFile(path, refresh = false) {
     body.scrollTop = keep;
   } catch (e) { body.innerHTML = `<p class="empty">${esc(String(e))}</p>`; }
 }
-$('#file-close').onclick = () => go(prevView);
 $('#file-map').onclick = () => { const p = S.file; go('architecture'); setTimeout(() => focusFile(p), 300); };
 
 // ---------- git, servidor local e deploy ----------
@@ -1066,7 +1056,7 @@ function toast(text) { toastHtml(esc(text), 4500); }
 
 // ---------- início ----------
 setAgent('sleeping');
-render('seg', 'idle', 'building', 'decision', 'git');
+render('panel', 'stack', 'building', 'decision', 'git', 'convo');
 // Pasta da linha de comando tem prioridade; senão, o último projeto aberto.
 (async () => {
   if (!T) return;

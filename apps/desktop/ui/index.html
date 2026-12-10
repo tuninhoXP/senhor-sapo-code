@@ -6,7 +6,7 @@
 <title>Senhor Sapo Code</title>
 <link rel="stylesheet" href="styles.css">
 </head>
-<body data-view="idle" data-agent="sleeping">
+<body data-view="none" data-agent="sleeping">
 <div class="app">
   <aside class="sidebar">
     <div class="titlebar" data-tauri-drag-region></div>
@@ -25,6 +25,7 @@
     </div>
     <div class="stackbar" id="stackbar" aria-label="Stack do projeto"></div>
     <nav class="shortcuts">
+      <button class="press" id="open-arch"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="6" height="5" rx="1.5"/><rect x="11.5" y="11.5" width="6" height="5" rx="1.5"/><path d="M8.5 6h3a2 2 0 0 1 2 2v3.5"/></svg>Arquitetura <kbd>⌘2</kbd></button>
       <button class="press" data-filter="memory"><svg viewBox="0 0 20 20"><path d="M10 3l7 3.5-7 3.5-7-3.5z"/><path d="M3 10l7 3.5 7-3.5"/><path d="M3 13.5L10 17l7-3.5"/></svg>Memória</button>
       <button class="press" data-filter="schedule"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.5 2"/></svg>Agendados</button>
       <button class="press" data-filter=""><svg viewBox="0 0 20 20"><path d="M7 4l-3 12M16 4l-3 12"/></svg>Comandos <kbd>⌘K</kbd></button>
@@ -34,26 +35,18 @@
 
   <main class="center">
     <header class="topbar" data-tauri-drag-region>
-      <div class="seg" role="tablist" id="seg">
-        <button data-v="idle" class="press">Idle</button>
-        <button data-v="building" class="press">Building</button>
-        <button data-v="architecture" class="press">Architecture</button>
-        <button data-v="decision" class="press">Decision<i class="badge" id="dbadge"></i></button>
-        <span class="seg-pill" id="segpill"></span>
-      </div>
+      <button class="thinking press" id="thinking" title="Ver o que está sendo construído"><img id="mascot-img" src="mascote-sapo.webp" alt="Senhor Sapo"><span id="thinking-text">pensando…</span></button>
       <span class="agent-state" id="astate"><i></i><span>dormindo</span></span>
     </header>
 
-    <section class="states">
-      <!-- IDLE -->
-      <div class="state" id="s-idle">
-        <div class="stage" id="stage">
-          <div class="glow"></div>
-          <div class="mascot-wrap" id="mascot"><img class="mascot" id="mascot-img" src="mascote-sapo.webp" alt="Senhor Sapo"></div>
-        </div>
-        <p class="idle-hint" id="idle-hint">Abra um projeto para começar.</p>
-      </div>
-
+    <!-- Painel contextual: abre sozinho (Building, Decision, arquivo) ou pelo botão Arquitetura. -->
+    <section class="panel" id="panel">
+      <header class="panel-head">
+        <strong id="panel-title"></strong><span class="stat" id="file-stat"></span>
+        <button class="btn ghost press hidden" id="file-map">Ver no mapa</button>
+        <button class="icon-btn press" id="panel-close" title="Fechar (Esc)"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
+      </header>
+      <section class="states">
       <!-- BUILDING -->
       <div class="state canvas-state" id="s-building">
         <div class="build-head">
@@ -90,11 +83,6 @@
 
       <!-- ARQUIVO -->
       <div class="state" id="s-file">
-        <header class="file-head">
-          <button class="icon-btn press" id="file-close" title="Fechar (Esc)"><svg viewBox="0 0 20 20"><path d="M12 5l-5 5 5 5"/></svg></button>
-          <code id="file-path"></code><span class="stat" id="file-stat"></span>
-          <button class="btn ghost press" id="file-map">Ver no mapa</button>
-        </header>
         <div id="file-body"></div>
       </div>
 
@@ -102,12 +90,13 @@
       <div class="state" id="s-decision">
         <div id="decision"></div>
       </div>
+      </section>
     </section>
+    <div class="splitter" id="splitter" title="Arraste para redimensionar"></div>
 
-    <section class="convo empty" id="convo">
-      <div class="splitter" id="splitter" title="Arraste para redimensionar"></div>
-      <button class="convo-toggle press" id="convo-toggle" title="Recolher ou expandir a conversa"><svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg></button>
+    <section class="convo" id="convo">
       <div class="convo-list" id="convo-list"></div>
+      <p class="convo-empty" id="convo-empty">Abra um projeto para começar.</p>
     </section>
     <div class="dock">
       <div class="permission glass hidden" id="perm"></div>
