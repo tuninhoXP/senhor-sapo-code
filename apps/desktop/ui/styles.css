@@ -540,3 +540,78 @@ body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select:
 .diffview .add { background: var(--add-bg); color: var(--add); }
 .diffview .del { background: var(--del-bg); color: var(--del); }
 .diffview .hunk { color: var(--fg-3); margin-top: 6px; }
+
+/* ---------- Ferramentas agrupadas (como no app do Claude) ---------- */
+.tgroup { border-radius: 12px; }
+.tg-head { display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 10px; border-radius: 10px; text-align: left; font-size: 12.5px; color: var(--fg-2); }
+.tg-head:hover { background: var(--hover); }
+.tg-sum { flex: none; }
+.tg-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); font: 11.5px var(--mono); }
+.tg-chev { width: 14px; height: 14px; color: var(--fg-3); transition: transform .2s ease-out; }
+.tgroup.open .tg-chev { transform: rotate(90deg); }
+.tg-body { display: none; gap: 6px; padding: 4px 0 2px 18px; }
+.tgroup.open .tg-body { display: grid; animation: slidein .18s ease-out 1; }
+
+/* ---------- Barra de progresso crescendo ---------- */
+.pbar { height: 5px; border-radius: 2px; background: var(--code-bg); overflow: hidden; margin: 2px 0 8px; }
+.pbar i { display: block; height: 100%; background: var(--frog); border-radius: 2px; transition: width .4s ease-out; }
+.pseg { display: flex; gap: 3px; margin: 2px 0 8px; }
+.pseg i { flex: 1; height: 5px; border-radius: 2px; background: var(--code-bg); transition: background-color .3s ease-out; animation: segin .25s ease-out 1; }
+.pseg i.done { background: var(--frog); }
+.pseg i.running { background: color-mix(in srgb, var(--frog) 45%, transparent); }
+.pseg i.failed { background: var(--del); }
+@keyframes segin { from { opacity: 0; transform: scaleX(.3); } }
+#rprog { margin-bottom: 4px; }
+
+/* ---------- Skills ---------- */
+body[data-view="skills"] #s-skills, body[data-view="review"] #s-review { display: block; }
+.skill-q { width: 100%; border: 0; outline: 0; background: var(--code-bg); border-radius: 10px; padding: 9px 12px; margin-bottom: 12px; font-size: 13.5px; }
+.skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.skill { display: grid; grid-template-columns: 30px 1fr; grid-template-rows: auto auto auto; column-gap: 10px; row-gap: 2px; text-align: left; padding: 12px; border-radius: 12px; background: var(--code-bg); }
+.skill:hover { background: var(--frog-bg); }
+.skill .ico, .skill .sk-letter { grid-row: 1 / 3; width: 22px; height: 22px; margin-top: 2px; }
+.sk-letter { display: grid; place-items: center; border-radius: 7px; background: var(--frog-bg); color: var(--frog); font-weight: 700; font-size: 12px; }
+.skill b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill span { grid-column: 2; font-size: 11.5px; color: var(--fg-2); line-height: 1.35; }
+.skill small { grid-column: 2; font: 10.5px var(--mono); color: var(--fg-3); }
+.skill-pop { display: flex; align-items: center; gap: 7px; margin: 2px 0 8px; padding: 5px 9px 5px 5px; border-radius: 99px; background: var(--frog-bg); color: var(--frog); font-size: 11.5px; }
+.skill-pop img { width: 20px; height: 20px; }
+.skill-pop .ico, .skill-pop .sk-letter { width: 14px; height: 14px; font-size: 9px; }
+.skill-pop.go { animation: popin .35s cubic-bezier(.3, 1.4, .5, 1) 1; }
+@keyframes popin { from { opacity: 0; transform: translateY(-6px) scale(.92); } }
+
+/* ---------- Revisão visual ---------- */
+.rv-steps { list-style: none; padding: 0; display: flex; gap: 6px; margin-bottom: 12px; }
+.rv-steps li { padding: 4px 12px; border-radius: 99px; background: var(--code-bg); color: var(--fg-3); font-size: 12px; }
+.rv-steps li.on { background: var(--frog-bg); color: var(--frog); font-weight: 600; }
+.rv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+.rv-card { display: grid; gap: 3px; justify-items: start; text-align: left; padding: 12px; border-radius: 12px; background: var(--code-bg); box-shadow: inset 0 0 0 1px var(--line); animation: cardin .22s ease-out 1 both; }
+.rv-card .ico { width: 24px; height: 24px; margin-bottom: 4px; }
+.rv-card b { font-size: 13px; } .rv-card b small { color: var(--fg-3); font-weight: 400; }
+.rv-card small { color: var(--fg-3); font: 10.5px var(--mono); }
+.rv-card em { font-style: normal; font-size: 10.5px; color: var(--frog); }
+button.rv-card:hover { box-shadow: inset 0 0 0 1px var(--frog); }
+.rv-card.off { opacity: .45; } .rv-card.off em { color: var(--fg-3); }
+.rv-card.proposed { box-shadow: inset 0 0 0 1px var(--frog); background: var(--frog-bg); }
+.rv-act { display: flex; gap: 6px; margin-top: 6px; } .rv-act .btn { padding: 3px 9px; font-size: 11.5px; }
+#s-review #rv-body { max-height: calc(100% - 90px); overflow-y: auto; }
+#s-review .ico-none { width: 24px; height: 24px; border-radius: 7px; background: var(--fg-3); opacity: .4; }
+.np-where { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.np-where code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Fluidez: entradas curtas (terminam sozinhas, só opacidade/posição) ---------- */
+.m-user, .m-bot-wrap { animation: msgin .18s ease-out 1; }
+@keyframes msgin { from { opacity: 0; transform: translateY(4px); } }
+@keyframes slidein { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes cardin { from { opacity: 0; transform: translateY(6px); } }
+.panel { animation: modalin .16s ease-out 1; }
+@keyframes modalin { from { opacity: 0; transform: translate(-50%, -50%) scale(.98); } }
+.scrim { animation: fadein .16s ease-out 1; }
+@keyframes fadein { from { opacity: 0; } }
+.plan li.done i { animation: checkpop .3s cubic-bezier(.3, 1.6, .5, 1) 1; }
+@keyframes checkpop { from { transform: scale(.4); } }
+.rhead .thinking img.cheer { animation: cheer .7s cubic-bezier(.3, 1.4, .5, 1) 1; }
+@keyframes cheer { 30% { transform: translateY(-6px) rotate(-10deg); } 60% { transform: translateY(0) rotate(6deg); } }
+.send:active { transform: scale(.9); }
+
+body.just-done .thinking { display: flex; } body.just-done .rside .agent-state { display: none; }

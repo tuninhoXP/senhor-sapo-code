@@ -52,7 +52,7 @@ function moduleOf(path) {
 
 // ---------- painel contextual (Building / Architecture / Decision / arquivo) ----------
 // Sem abas: o chat ocupa o centro e o painel abre sozinho quando faz sentido.
-const PANEL_TITLE = { architecture: 'Arquitetura', decision: 'Decisão' };
+const PANEL_TITLE = { architecture: 'Arquitetura', decision: 'Decisão', skills: 'Skills', review: 'Revisar projeto' };
 let prevView = 'none';
 function go(view, manual = true) {
   if (view === S.view) return;
@@ -105,7 +105,7 @@ async function openProject(path) {
     $('#convo-list').replaceChildren(); $('#convo').classList.remove('has'); live = null; botBody = null;
     render('tree', 'git', 'stack', 'building', 'decision', 'panel', 'convo');
     archSync();
-    rememberProject(p.root);
+    rememberProject(p.root); loadStackPrefs();
     const lastId = store.get('last-session:' + p.root);
     if (lastId) restoreSession(lastId, true);
   } catch (e) { toast(String(e)); }
@@ -237,8 +237,9 @@ function stackIcon(t) {
 }
 let stackKey = '';
 R.stack = () => {
-  const key = S.stack.map(t => t.icon).join() + '|' + Object.keys(COLORS).length;
-  if (key !== stackKey) { stackKey = key; $('#stackbar').replaceChildren(...S.stack.map(stackIcon)); }
+  const shown = S.stack.filter(t => !S.hiddenStack?.includes(t.icon));
+  const key = shown.map(t => t.icon).join() + '|' + Object.keys(COLORS).length;
+  if (key !== stackKey) { stackKey = key; $('#stackbar').replaceChildren(...shown.map(stackIcon)); }
   litOrbs();
 };
 // Ícone da stack acende quando o agente mexe no manifesto dela.
@@ -299,7 +300,7 @@ listen('agent', ev => {
   if (kind === 'init') { S.modelId = data.model; if (S.root && data.session_id) store.set('last-session:' + S.root, data.session_id); return render('model'); }
   if (kind === 'control_response') {
     if (data.request_id === 'sapo-init') {
-      S.commands = (data.response?.commands || []).map(c => ({ name: c.name, desc: c.description || '', hint: c.argumentHint || '' }));
+      S.commands = (data.response?.commands || []).map(c => ({ name: c.name, desc: c.description || '', hint: c.argumentHint || '', builtin: !!c.builtin, origin: (c.descriptionEnding || '').trim() }));
       S.models = data.response?.models || [];
     }
     if (data.response?.model) S.modelId = data.response.model;
@@ -364,6 +365,7 @@ function onToolUse({ id, name, input }) {
   else if (['WebSearch', 'WebFetch'].includes(name)) step('research', 'Pesquisando referências', id);
   else if (['Task', 'Agent'].includes(name)) step('agent', 'Delegando para um subagente', id);
   else if (name === 'AskUserQuestion') step('decision', 'Aguardando sua decisão', id);
+  else if (name === 'Skill') { step('skill', 'Usando a skill ' + (input.skill || input.command || ''), id); skillPop(input.skill || input.command || 'skill'); }
   else if (name === 'TodoWrite') S.todos = (input.todos || []).map(x => ({ content: x.content, status: x.status, active: x.activeForm }));
   S.tools.set(id, t);
   if (name !== 'TodoWrite') t.msg = addTool(name, path, input);
@@ -405,6 +407,10 @@ function endTurn() {
     if (patches.length) invoke('arch_patch', { patches }).then(a => { S.arch = a; render('arch'); }).catch(() => {});
   });
   endLive(); render('building');
+  // comemoração curta do sapo no topo da sidebar (some junto com o "pensando")
+  const fi = $('#mascot-img'); fi.classList.remove('cheer'); void fi.offsetWidth; fi.classList.add('cheer');
+  document.body.classList.add('just-done'); $('#thinking-text').textContent = 'Pronto!';
+  clearTimeout(endTurn.done); endTurn.done = setTimeout(() => document.body.classList.remove('just-done'), 1600);
 }
 
 // ---------- arquitetura persistente ----------
@@ -677,6 +683,16 @@ $('#review').onclick = () => {
   s.querySelector('#r-all').onclick = async () => { closeOverlays(); S.arch = await invoke('arch_patch', { patches: proposed.map(b => ({ id: b.id, review: 'accept' })) }); render('arch'); };
 };
 
+// ---------- barra de progresso (cresce de verdade, sem inventar porcentagem) ----------
+// Com TodoWrite: fração real de etapas concluídas. Sem ele: um segmento por etapa, que enche ao concluir.
+function progressHtml(items) {
+  if (S.todos.length) {
+    const pct = Math.round(items.filter(i => i.st === 'done').length / items.length * 100);
+    return `<div class="pbar"><i style="width:${pct}%"></i></div>`;
+  }
+  return `<div class="pseg">${items.map(i => `<i class="${i.st}"></i>`).join('')}</div>`;
+}
+
 // ---------- card de plano na conversa (no estilo do sapo) ----------
 // Usa o TodoWrite do agente quando existe; senão, as etapas derivadas dos eventos. Zero token extra.
 function renderPlan() {
@@ -687,6 +703,7 @@ function renderPlan() {
   if (!tn.planEl || !tn.planEl.isConnected) { tn.planEl = addMsg('plan', ''); }
   const done = items.filter(i => i.st === 'done').length;
   tn.planEl.innerHTML = `<header><img src="${$('#mascot-img').src}" alt=""><span>${S.agent === 'working' ? 'Plano em andamento' : 'Plano'}</span><small>${done}/${items.length}</small></header>
+    ${progressHtml(items)}
     <ol>${items.map(i => `<li class="${i.st}"><i></i>${esc(i.label)}</li>`).join('')}</ol>`;
 }
 
@@ -699,7 +716,10 @@ R.building = () => {
   const done = S.todos.filter(t => t.status === 'completed').length, doing = S.todos.find(t => t.status === 'in_progress');
   const running = tn.steps.findLast?.(s => s.status === 'running');
   $('#task').textContent = (doing?.active || doing?.content || running?.label || (working ? 'Pensando…' : 'Concluído')) + (S.todos.length ? ` · ${done}/${S.todos.length}` : '');
-  $('#thinking-text').textContent = working ? (doing?.active || running?.label || 'pensando…') : '';
+  $('#thinking-text').textContent = working ? (doing?.active || running?.label || 'pensando…') : document.body.classList.contains('just-done') ? 'Pronto!' : '';
+  const pitems = S.todos.length ? S.todos.map(t => ({ st: t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'running' : 'pending' }))
+    : tn.steps.map(s => ({ st: s.failed && s.status !== 'running' ? 'failed' : s.status }));
+  $('#rprog').innerHTML = pitems.length ? progressHtml(pitems) : '';
   renderPlan();
   const grew = tn.steps.length > (R.building.n || 0); R.building.n = tn.steps.length;
   $('#timeline').innerHTML = tn.steps.slice(-8).map((s, i, a) => `<li class="${s.status === 'done' && s.failed ? 'failed' : s.status}${grew && i === a.length - 1 ? ' new' : ''}"><i class="st ${s.status === 'running' ? '' : s.failed ? 'fail' : 'ok'}"></i>${esc(s.label)}${s.n > 1 ? `<small>×${s.n}</small>` : ''}</li>`).join('');
@@ -1053,20 +1073,52 @@ function diffHtml(oldS = '', newS = '') {
                 ...n.slice(0, max).map(l => `<div class="add">+ ${esc(l)}</div>`), ...(n.length > max ? [`<div class="more">… ${n.length - max} linhas</div>`] : [])];
   return `<div class="diff">${rows.join('')}</div>`;
 }
+// Como no app do Claude: ferramentas seguidas viram UM grupo recolhido com um resumo
+// ("Leu 3 arquivos · Executou 2 comandos"); clicar expande os detalhes.
+const VERB = {
+  Read: ['Leu', 'arquivo', 'arquivos'], Write: ['Criou', 'arquivo', 'arquivos'], Edit: ['Editou', 'arquivo', 'arquivos'],
+  MultiEdit: ['Editou', 'arquivo', 'arquivos'], NotebookEdit: ['Editou', 'notebook', 'notebooks'], Bash: ['Executou', 'comando', 'comandos'],
+  Grep: ['Buscou', 'vez', 'vezes'], Glob: ['Buscou', 'vez', 'vezes'], LS: ['Listou', 'pasta', 'pastas'],
+  WebSearch: ['Pesquisou', 'vez', 'vezes'], WebFetch: ['Leu', 'página', 'páginas'], Task: ['Delegou', 'tarefa', 'tarefas'], Agent: ['Delegou', 'tarefa', 'tarefas'],
+  Skill: ['Usou', 'skill', 'skills'], AskUserQuestion: ['Perguntou', 'vez', 'vezes'], ToolSearch: ['Carregou', 'ferramenta', 'ferramentas'],
+};
+let tgroup = null;
+function toolGroup() {
+  if (tgroup && tgroup.el.isConnected && botBody && tgroup.el === botBody.lastElementChild) return tgroup;
+  const el = addMsg('tgroup', `<button class="tg-head"><i class="st"></i><span class="tg-sum"></span><span class="tg-now"></span><svg class="tg-chev" viewBox="0 0 20 20"><path d="M8 6l4 4-4 4"/></svg></button><div class="tg-body"></div>`);
+  const g = { el, body: el.querySelector('.tg-body'), counts: new Map(), running: 0, failed: 0 };
+  el.querySelector('.tg-head').onclick = () => { el.classList.toggle('open'); stick(); };
+  return (tgroup = g);
+}
 function addTool(name, path, input) {
   const target = path ? `<button class="tpath" data-open="${esc(path)}">${esc(path)}</button>` : `<code>${esc(clip(String(TOOL_TARGET(input)).split('\n')[0], 140))}</code>`;
   let extra = '';
   if (name === 'Edit' && input.old_string != null) extra = diffHtml(input.old_string, input.new_string);
   else if (name === 'MultiEdit' && input.edits) extra = input.edits.slice(0, 3).map(e => diffHtml(e.old_string, e.new_string)).join('');
   const meta = name === 'Write' && input.content != null ? `+${input.content.split('\n').length} linhas` : '';
-  const el = addMsg('tool', `<span class="tag">${esc(name)}</span>${target}<span class="meta">${meta}</span><i class="st"></i>${extra}`);
+  const g = toolGroup();
+  const el = h('div', 'tool', `<span class="tag">${esc(name)}</span>${target}<span class="meta">${meta}</span><i class="st"></i>${extra}`);
+  g.body.append(el); el.group = g;
+  const [verb, one, many] = VERB[name] || ['Usou', name, name];
+  const key = verb + one; const cur = g.counts.get(key);
+  g.counts.set(key, [(cur?.[0] || 0) + 1, one, many]); // chave = verbo+objeto; o rótulo mostra só o verbo
+  g.running++;
+  g.el.querySelector('.tg-now').textContent = clip(path ? path.split('/').pop() : String(TOOL_TARGET(input)).split('\n')[0], 60);
+  groupSummaryVerb(g);
   const b = el.querySelector('[data-open]'); if (b) b.onclick = () => openFile(b.dataset.open);
-  return el;
+  stick(); return el;
+}
+function groupSummaryVerb(g) {
+  const parts = [...g.counts].map(([k, [n, one, many]]) => `${k.slice(0, k.length - one.length)} ${n} ${n === 1 ? one : many}`);
+  g.el.querySelector('.tg-sum').textContent = parts.join(' · ');
+  g.el.querySelector('.st').className = 'st' + (g.running ? '' : g.failed ? ' fail' : ' ok');
+  if (!g.running) g.el.querySelector('.tg-now').textContent = g.failed ? `${g.failed} com erro` : '';
 }
 // Resultado da ferramenta: status e um resumo curto do que voltou (sem despejar o conteúdo).
 function toolDone(el, name, text, isError) {
   text = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''); // sem códigos de cor do terminal
   el.querySelector('.st').className = 'st ' + (isError ? 'fail' : 'ok');
+  if (el.group && !el.done) { el.done = true; el.group.running = Math.max(0, el.group.running - 1); if (isError) el.group.failed++; groupSummaryVerb(el.group); }
   const meta = el.querySelector('.meta'), lines = text.split('\n').filter(l => l.trim());
   if (name === 'Read') meta.textContent = `${lines.length} linhas`;
   else if (name === 'Bash' || isError) { const last = lines.at(-1) || (isError ? 'erro' : 'ok'); meta.textContent = clip(last.trim(), 70); meta.title = clip(text, 2000); }
@@ -1313,7 +1365,7 @@ async function restoreSession(id, quiet = false) {
     for (const m of msgs) {
       if (m.role === 'user') addMsg('m-user', esc(m.text));
       else if (m.role === 'assistant') { const el = addMsg('m-text', md(m.text) + COPY_BTN); el.dataset.md = m.text; }
-      else { const [name, target] = m.text.split('\t'); const el = addTool(name, '', { description: target }); el.querySelector('.st').className = 'st ok'; }
+      else { const [name, target] = m.text.split('\t'); toolDone(addTool(name, '', { description: target }), name, '', false); }
     }
     addMsg('m-meta', 'conversa anterior · o próximo pedido continua daqui');
     await invoke('agent_resume', { id });
@@ -1354,9 +1406,9 @@ function rememberProject(root) {
 }
 $('#open').onclick = () => {
   const list = JSON.parse(store.get('recent-projects') || '[]').filter(p => p !== S.root);
-  if (!list.length) return openProject();
-  const s = sheet(`<h3>Abrir projeto</h3><div class="chat-list">${list.map(p => `<button class="press" data-p="${esc(p)}"><span>${esc(p.split('/').pop())}</span><small>${esc(p.replace(/^\/Users\/[^/]+/, '~'))}</small></button>`).join('')}</div>
-    <div class="decide-bar"><button class="btn primary press" id="open-other">Abrir outra pasta…</button></div>`);
+  const s = sheet(`<h3>Abrir projeto</h3><div class="chat-list">${list.length ? '' : '<p class="muted">Nenhum projeto recente.</p>'}${list.map(p => `<button class="press" data-p="${esc(p)}"><span>${esc(p.split('/').pop())}</span><small>${esc(p.replace(/^\/Users\/[^/]+/, '~'))}</small></button>`).join('')}</div>
+    <div class="decide-bar"><button class="btn ghost press" id="new-project">Criar projeto…</button><button class="btn primary press" id="open-other">Abrir outra pasta…</button></div>`);
+  s.querySelector('#new-project').onclick = () => { closeOverlays(); createProject(); };
   s.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { closeOverlays(); openProject(b.dataset.p); });
   s.querySelector('#open-other').onclick = () => { closeOverlays(); openProject(); };
 };
@@ -1375,3 +1427,96 @@ $('#file-diff').onclick = async () => {
     body.insertAdjacentHTML('beforeend', `<div class="diffview">${rows || '<p class="muted">Sem mudanças em relação ao último commit.</p>'}</div>`);
   } catch (e) { body.insertAdjacentHTML('beforeend', `<p class="empty diffview">${esc(String(e))}</p>`); }
 };
+
+// ---------- skills do sapo (cartões visuais; usar = /skill no composer) ----------
+const SKILL_ICON = [[/aws|amazon|bedrock|sagemaker/, 'amazonwebservices'], [/cloudflare|workers|wrangler/, 'cloudflare'], [/neon|postgres/, 'postgresql'],
+  [/postman/, 'postman'], [/figma/, 'figma'], [/github/, 'github'], [/stripe/, 'stripe'], [/react/, 'react'], [/rust/, 'rust'], [/python/, 'python'],
+  [/docker/, 'docker'], [/vercel/, 'vercel'], [/supabase/, 'supabase'], [/claude|anthropic/, 'claude']];
+const skillIcon = n => SKILL_ICON.find(([re]) => re.test(n.toLowerCase()))?.[1];
+function skillBadge(name) {
+  const slug = skillIcon(name);
+  return slug && COLORS[slug] ? `<span class="ico" style="--m:url(icons/${slug}.svg);background:${readable(COLORS[slug])}"></span>` : `<span class="sk-letter">${esc(name.replace(/^[^a-z]*/i, '')[0] || '?').toUpperCase()}</span>`;
+}
+function drawSkills() {
+  const q = $('#skill-q').value.toLowerCase();
+  const list = S.commands.filter(c => !c.builtin && (!q || c.name.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q)));
+  $('#skill-grid').innerHTML = list.map(c => `<button class="skill press" data-n="${esc(c.name)}">${skillBadge(c.name)}<b>${esc(c.name)}</b><span>${esc(clip(c.desc, 110))}</span><small>${esc(c.origin.replace(/[()]/g, ''))}</small></button>`).join('')
+    || `<p class="muted">${S.commands.length ? 'Nenhuma skill encontrada.' : 'As skills aparecem quando o agente acordar.'}</p>`;
+}
+$('#open-skills').onclick = () => { go(S.view === 'skills' ? 'none' : 'skills'); drawSkills(); $('#skill-q').focus(); };
+$('#skill-q').addEventListener('input', drawSkills);
+$('#skill-grid').addEventListener('click', e => {
+  const b = e.target.closest('.skill'); if (!b) return;
+  go('none'); ask.value = `/${b.dataset.n} `; ask.focus(); grow();
+});
+// Quando o agente usa uma skill, o sapo anuncia (animação curta, termina sozinha).
+function skillPop(name) {
+  const el = $('#skill-pop');
+  el.innerHTML = `<img src="${$('#mascot-img').src}" alt="">${skillBadge(name)}<span>usando <b>${esc(name)}</b></span>`;
+  el.classList.remove('hidden', 'go'); void el.offsetWidth; el.classList.add('go');
+  clearTimeout(skillPop.t); skillPop.t = setTimeout(() => el.classList.add('hidden'), 4000);
+}
+
+// ---------- revisão visual de stack e arquitetura com você ----------
+// Stack: confirme ou esconda (salvo em .sapo/stack.json). Arquitetura: incorpore ou ignore propostas.
+let rvStep = 'stack';
+S.hiddenStack = [];
+async function loadStackPrefs() {
+  try { S.hiddenStack = JSON.parse(await invoke('read_file', { path: '.sapo/stack.json' })).hidden || []; } catch { S.hiddenStack = []; }
+  render('stack');
+}
+async function saveStackPrefs() {
+  try { await invoke('arch_patch', { patches: [] }); } catch {} // garante a pasta .sapo
+  try { await invoke('write_file', { path: '.sapo/stack.json', content: JSON.stringify({ hidden: S.hiddenStack }, null, 2) + '\n', expectedHash: null }); } catch (e) { toast(String(e)); }
+}
+function drawReview() {
+  document.querySelectorAll('.rv-steps li').forEach(li => li.classList.toggle('on', li.dataset.step === rvStep));
+  const body = $('#rv-body');
+  if (rvStep === 'stack') {
+    body.innerHTML = `<p class="muted">Detectado nos manifestos do projeto. Clique para esconder o que vocês não usam mais.</p><div class="rv-grid">${S.stack.map(t => `
+      <button class="rv-card press${S.hiddenStack.includes(t.icon) ? ' off' : ''}" data-icon="${esc(t.icon)}">
+        <span class="ico" style="--m:url(icons/${t.icon}.svg);background:${readable(COLORS[t.icon])}"></span><b>${esc(t.name)}</b><small>${esc(t.source)}</small><em>${S.hiddenStack.includes(t.icon) ? 'escondido' : t.kind === 'infra' ? 'infra' : 'stack'}</em></button>`).join('')}</div>`;
+    body.querySelectorAll('.rv-card').forEach(c => c.onclick = () => {
+      const i = c.dataset.icon; S.hiddenStack = S.hiddenStack.includes(i) ? S.hiddenStack.filter(x => x !== i) : [...S.hiddenStack, i];
+      drawReview(); render('stack'); saveStackPrefs();
+    });
+    $('#rv-back').classList.add('hidden'); $('#rv-next').textContent = 'Próximo: arquitetura';
+  } else {
+    const bs = (S.arch?.blocks || []).filter(b => b.status !== 'ignored');
+    const proposed = bs.filter(b => b.status === 'proposed');
+    body.innerHTML = `<p class="muted">${proposed.length ? `${proposed.length} bloco${proposed.length > 1 ? 's' : ''} novo${proposed.length > 1 ? 's' : ''} para revisar.` : 'Nada pendente. Estes são os blocos da arquitetura.'}</p>
+      <div class="rv-grid">${[...proposed, ...bs.filter(b => b.status !== 'proposed')].map(b => { const { main, pre } = prettyName(b); return `
+      <div class="rv-card ${b.status}" data-id="${esc(b.id)}">${b.tech[0] ? `<span class="ico" style="--m:url(icons/${b.tech[0]}.svg);background:${readable(COLORS[b.tech[0]])}"></span>` : '<span class="ico-none"></span>'}
+        <b>${pre ? `<small>${esc(pre)}</small>` : ''}${esc(main)}</b><small>${esc(KIND[b.kind] || b.kind)} · ${b.files.length} arq.</small>
+        ${b.status === 'proposed' ? '<span class="rv-act"><button class="btn ghost press" data-r="ignore">Ignorar</button><button class="btn primary press" data-r="accept">Incorporar</button></span>' : '<span class="rv-act"><button class="btn ghost press" data-r="ignore">Esconder</button></span>'}</div>`; }).join('')}</div>`;
+    body.querySelectorAll('[data-r]').forEach(btn => btn.onclick = async () => {
+      const id = btn.closest('.rv-card').dataset.id;
+      S.arch = await invoke('arch_patch', { patches: [{ id, review: btn.dataset.r }] }); render('arch'); drawReview();
+    });
+    $('#rv-back').classList.remove('hidden'); $('#rv-next').textContent = 'Concluir';
+  }
+}
+$('#open-review').onclick = () => { if (!S.root) return toast('Abra um projeto primeiro'); rvStep = 'stack'; go('review'); drawReview(); };
+$('#rv-next').onclick = () => { if (rvStep === 'stack') { rvStep = 'arch'; drawReview(); } else { go('none'); toast('Revisão salva'); } };
+$('#rv-back').onclick = () => { rvStep = 'stack'; drawReview(); };
+
+// ---------- criar projeto ----------
+async function createProject() {
+  const recent = JSON.parse(store.get('recent-projects') || '[]')[0];
+  const base = recent ? recent.slice(0, recent.lastIndexOf('/')) : '';
+  const s = sheet(`<h3>Criar projeto</h3>
+    <input id="np-name" placeholder="nome-do-projeto" autocomplete="off" spellcheck="false">
+    <div class="np-where"><span class="muted">em</span> <code id="np-parent">${esc(base || 'escolha uma pasta')}</code> <button class="btn ghost press" id="np-pick">Trocar…</button></div>
+    <p class="muted">Cria a pasta com git e um README, e abre aqui.</p>
+    <div class="decide-bar"><button class="btn primary press" id="np-ok">Criar</button></div>`);
+  let parent = base;
+  s.querySelector('#np-pick').onclick = async () => { const p = T && await T.dialog.open({ directory: true, title: 'Onde criar o projeto' }); if (p) { parent = p; s.querySelector('#np-parent').textContent = p; } };
+  const ok = async () => {
+    if (!parent) return toast('Escolha onde criar');
+    try { const path = await invoke('create_project', { parent, name: s.querySelector('#np-name').value }); closeOverlays(); await openProject(path); toast('Projeto criado 🐸'); }
+    catch (e) { toast(String(e)); }
+  };
+  s.querySelector('#np-ok').onclick = ok;
+  s.querySelector('#np-name').onkeydown = e => e.key === 'Enter' && ok();
+  s.querySelector('#np-name').focus();
+}

@@ -532,6 +532,35 @@ fn task_stop(state: State<'_, AppState>, kind: String) -> Res<()> {
     Ok(())
 }
 
+// ---------- criar projeto ----------
+
+/// Nome de pasta seguro: sem barras, sem `.`/`..` no começo, sem caracteres de controle.
+fn valid_project_name(name: &str) -> bool {
+    let n = name.trim();
+    !n.is_empty() && n.len() <= 80 && !n.starts_with('.') && !n.contains(['/', '\\', ':']) && !n.chars().any(char::is_control)
+}
+
+/// Cria `<pasta>/<nome>` com git e um README, e devolve o caminho para abrir.
+#[tauri::command]
+async fn create_project(parent: String, name: String) -> Res<String> {
+    if !valid_project_name(&name) {
+        return Err("Nome inválido: use letras, números, espaço, - ou _".into());
+    }
+    let parent = PathBuf::from(parent).canonicalize().map_err(|_| "Pasta de destino não existe".to_string())?;
+    let dir = parent.join(name.trim());
+    if dir.exists() {
+        return Err(format!("{} já existe", dir.display()));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("README.md"), format!("# {}\n", name.trim())).map_err(|e| e.to_string())?;
+        let _ = std::process::Command::new("git").current_dir(&dir).args(["init", "-q", "-b", "main"]).status();
+        Ok(dir.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ---------- conversas salvas (lidas do próprio claude) ----------
 
 #[tauri::command]
@@ -879,7 +908,7 @@ fn main() {
             agent_send, agent_decide, agent_control,
             git_commit, git_push, task_start, task_stop, open_url,
             write_file, create_entry, rename_entry, delete_entry, reveal_entry, perf_stats,
-            sessions_list, session_load, agent_resume, git_diff
+            sessions_list, session_load, agent_resume, git_diff, create_project
         ])
         .run(tauri::generate_context!())
         .expect("falha ao iniciar o Senhor Sapo Code");
@@ -920,6 +949,14 @@ mod tests {
         });
         let (_, status) = http_probe(&format!("http://localhost:{port}/")).unwrap();
         assert_eq!(status, 204);
+    }
+
+    #[test]
+    fn project_names_are_safe() {
+        assert!(valid_project_name("meu app") && valid_project_name("api_v2-final"));
+        for bad in ["", "  ", "../x", "a/b", ".escondido", "a:b", "x\ny"] {
+            assert!(!valid_project_name(bad), "deveria recusar {bad:?}");
+        }
     }
 
     #[test]

@@ -27,6 +27,7 @@
     </div>
     <nav class="shortcuts">
       <button class="press" id="open-chats"><svg viewBox="0 0 20 20"><path d="M4 5.5h12v7H9l-3 2.5v-2.5H4z"/></svg>Conversas <kbd>⌘N nova</kbd></button>
+      <button class="press" id="open-skills"><svg viewBox="0 0 20 20"><path d="M10 2.5l2 4.5 4.8.5-3.6 3.2 1 4.8L10 13l-4.2 2.5 1-4.8L3.2 7.5 8 7z"/></svg>Skills</button>
       <button class="press" id="open-arch"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="6" height="5" rx="1.5"/><rect x="11.5" y="11.5" width="6" height="5" rx="1.5"/><path d="M8.5 6h3a2 2 0 0 1 2 2v3.5"/></svg>Arquitetura <kbd>⌘2</kbd></button>
       <button class="press" data-filter="memory"><svg viewBox="0 0 20 20"><path d="M10 3l7 3.5-7 3.5-7-3.5z"/><path d="M3 10l7 3.5 7-3.5"/><path d="M3 13.5L10 17l7-3.5"/></svg>Memória</button>
       <button class="press" data-filter="schedule"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.5 2"/></svg>Agendados</button>
@@ -67,6 +68,19 @@
         <div id="file-body"></div>
       </div>
 
+      <!-- SKILLS -->
+      <div class="state" id="s-skills">
+        <input class="skill-q" id="skill-q" placeholder="Buscar skill…" autocomplete="off" spellcheck="false">
+        <div class="skill-grid" id="skill-grid"></div>
+      </div>
+
+      <!-- REVISÃO VISUAL DE STACK E ARQUITETURA -->
+      <div class="state" id="s-review">
+        <ol class="rv-steps"><li data-step="stack">1 · Stack</li><li data-step="arch">2 · Arquitetura</li></ol>
+        <div id="rv-body"></div>
+        <div class="decide-bar"><button class="btn ghost press" id="rv-back">Voltar</button><button class="btn primary press" id="rv-next">Próximo</button></div>
+      </div>
+
       <!-- DECISION -->
       <div class="state" id="s-decision">
         <div id="decision"></div>
@@ -104,11 +118,13 @@
     </header>
     <section class="rsec">
       <h5>Stack</h5>
+      <div class="skill-pop hidden" id="skill-pop"></div>
       <div class="stackbar" id="stackbar" aria-label="Stack do projeto"></div>
     </section>
     <section class="rsec hidden" id="rbuild">
       <h5 id="rbuild-title">Construindo</h5>
       <p class="rtask" id="task"></p>
+      <div id="rprog"></div>
       <ol class="steps" id="timeline"></ol>
       <div class="chips" id="deps"></div>
       <div class="tests" id="tests"></div>
@@ -125,7 +141,7 @@
       </dl>
     </section>
     <section class="rsec rarch">
-      <h5>Arquitetura <button class="link press hidden" id="review"></button><button class="link press" id="open-map" title="Abrir o mapa completo (⌘2)">mapa</button></h5>
+      <h5>Arquitetura <button class="link press" id="open-review" title="Revisar stack e arquitetura com você">revisar</button><button class="link press hidden" id="review"></button><button class="link press" id="open-map" title="Abrir o mapa completo (⌘2)">mapa</button></h5>
       <div id="archlist"></div>
     </section>
   </aside>
