@@ -92,7 +92,7 @@ async function openProject(path) {
     Gb.fitted = Ga.fitted = false;
     store.set('last-project', p.root);
     $('#pname').textContent = p.name;
-    $('#convo-list').replaceChildren(); $('#convo').classList.add('empty'); live = null;
+    $('#convo-list').replaceChildren(); $('#convo').classList.add('empty'); live = null; botBody = null;
     render('tree', 'git', 'idle', 'building', 'decision', 'seg');
     archSync();
   } catch (e) { toast(String(e)); }
@@ -277,7 +277,7 @@ function setAgent(s) {
 }
 // ---------- turno atual (recorte do Building) ----------
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|rs|py)$/;
-function newTurn() { return { files: new Map(), steps: [], deps: [], tests: [], blocks: new Set(), added: new Set() }; }
+function newTurn() { return { files: new Map(), steps: [], deps: [], tests: [], blocks: new Set(), added: new Set(), reads: new Set(), nreads: 0 }; }
 S.turn = newTurn();
 const stepOfTool = new Map();
 
@@ -345,7 +345,7 @@ function onToolUse({ id, name, input }) {
     const prev = S.files.get(path);
     if (!(prev && prev.op !== 'read' && op === 'read')) S.files.set(path, { op, at: Date.now(), live: op !== 'read' });
     t.kind = 'file'; t.ref = path;
-    if (op === 'read') step('analyze', 'Analisando estrutura existente', id);
+    if (op === 'read') { step('analyze', 'Analisando estrutura existente', id); S.turn.nreads++; if (CODE.test(path)) S.turn.reads.add(blockIdOf(path)); }
     else if (!CODE.test(path)) step('file:' + path, 'Alterando ' + path.slice(path.lastIndexOf('/') + 1), id);
     else {
       const b = blockIdOf(path);
@@ -374,7 +374,7 @@ function onToolResult({ tool_use_id, content, is_error }) {
   const t = S.tools.get(tool_use_id); if (!t) return;
   const st = stepOfTool.get(tool_use_id);
   const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map(c => c.text || '').join('\n') : '';
-  if (t.msg) t.msg.querySelector('.st').className = 'st ' + (is_error ? 'fail' : 'ok');
+  if (t.msg) toolDone(t.msg, t.name, typeof content === 'string' ? content : Array.isArray(content) ? content.map(c => c.text || '').join('\n') : '', is_error);
   if (t.kind === 'file') { const f = S.files.get(t.ref); if (f) f.live = false; }
   if (t.kind === 'dep') t.ref.forEach(d => d.status = is_error ? 'fail' : 'ok');
   if (t.kind === 'test') {
@@ -418,7 +418,14 @@ async function archSync() {
   syncing = false;
 }
 function archSyncSoon(ms = 2000) { clearTimeout(syncTimer); syncTimer = setTimeout(archSync, ms); }
-async function archLoad() { try { const a = await invoke('arch_load'); if (a) { S.arch = a; render('arch', 'building'); } } catch {} }
+async function archLoad() {
+  try {
+    const a = await invoke('arch_load'); if (!a) return;
+    const before = new Set((S.arch?.blocks || []).map(b => b.id));
+    if (S.agent === 'working') a.blocks.forEach(b => { if (!before.has(b.id)) S.turn.added.add(b.id); });
+    S.arch = a; render('arch', 'building');
+  } catch {}
+}
 
 // ---------- renderizador de grafo compartilhado ----------
 const BW = 224, BH = 64;
@@ -443,7 +450,7 @@ class GraphView {
     let drag = null;
     svg.addEventListener('pointerdown', e => {
       const g = e.target.closest('.b');
-      svg.setPointerCapture(e.pointerId);
+      try { svg.setPointerCapture(e.pointerId); } catch {}
       drag = g ? { id: g.dataset.id, sx: e.clientX, sy: e.clientY, p: { ...this.pos.get(g.dataset.id) }, moved: false }
                : { pan: true, sx: e.clientX - this.v.x, sy: e.clientY - this.v.y, moved: false };
       if (drag.pan) svg.classList.add('panning');
@@ -486,7 +493,7 @@ class GraphView {
       if (!this.dragging) this.pos.set(b.id, { x: b.x, y: b.y });
       const p = this.pos.get(b.id);
       g.setAttribute('transform', `translate(${p.x} ${p.y})`); g.style.setProperty('--t', `translate(${p.x}px, ${p.y}px)`);
-      const key = b.name + '|' + b.kind + '|' + b.files.length + '|' + b.tech.join();
+      const key = b.name + '|' + b.kind + '|' + b.files.length + '|' + b.tech.join() + '|' + (b.members?.length || 0);
       if (g.dataset.key !== key) this.fillBlock(g, b), g.dataset.key = key;
       g.setAttribute('class', `b ${b.status} ${cls(b)}${g.classList.contains('enter') ? ' enter' : ''}${this.sel === b.id ? ' sel' : ''}`);
       g.querySelector('.gitdot').setAttribute('r', b.files.some(f => S.git?.files?.[f]) ? 3.5 : 0);
@@ -511,12 +518,15 @@ class GraphView {
   fillBlock(g, b) {
     const name = b.name.length > 20 ? '…' + b.name.slice(-19) : b.name;
     g.querySelector('.name').textContent = name;
-    g.querySelector('.sub').textContent = `${KIND[b.kind] || b.kind}${b.files.length && !b.id.includes(':') ? ' · ' + b.files.length + ' arq.' : ''}`;
+    g.querySelector('.sub').textContent = b.members
+      ? `${b.members.length} bloco${b.members.length > 1 ? 's' : ''} · ${b.files.length} arq.`
+      : `${KIND[b.kind] || b.kind}${b.files.length && !b.id.includes(':') ? ' · ' + b.files.length + ' arq.' : ''}`;
     const logos = g.querySelector('.logos'); logos.replaceChildren();
     b.tech.slice(0, 3).forEach(async (slug, i) => {
       const d = await iconPath(slug); if (!d) return;
       const s = i === 0 ? { x: 20, y: 23, w: 18 } : { x: BW - 12 - i * 16, y: 10, w: 11 };
       const icon = sv('svg', { x: s.x, y: s.y, width: s.w, height: s.w, viewBox: '0 0 24 24' });
+      icon.style.width = icon.style.height = s.w + 'px';
       const path = sv('path', { class: i === 0 ? 'logo' : 'logo mini', d }); path.style.setProperty('--c', readable(COLORS[slug]));
       if (i === 0) g.querySelector('.tile').style.fill = `color-mix(in srgb, ${readable(COLORS[slug])} 16%, transparent)`;
       icon.append(path); logos.append(icon);
@@ -554,7 +564,7 @@ class GraphView {
     const w = this.svg.clientWidth || 900, hh = (this.svg.clientHeight || 500) - (this.svg.id === 'g-arch' ? 70 : 10);
     const x0 = Math.min(...ps.map(p => p.x)), x1 = Math.max(...ps.map(p => p.x)) + BW, y0 = Math.min(...ps.map(p => p.y)), y1 = Math.max(...ps.map(p => p.y)) + BH;
     // Nunca menor que 0,8: texto legível vale mais que caber tudo (dá para arrastar).
-    const k = Math.max(.65, Math.min(1.1, (w - 120) / (x1 - x0 || 1), (hh - 80) / (y1 - y0 || 1)));
+    const k = Math.max(.5, Math.min(1.1, (w - 120) / (x1 - x0 || 1), (hh - 80) / (y1 - y0 || 1)));
     this.v = { k, x: w / 2 - (x0 + x1) / 2 * k, y: (this.svg.id === 'g-arch' ? 36 : 0) + hh / 2 - (y0 + y1) / 2 * k };
     this.apply(); this.fitted = true; this.userMoved = false;
   }
@@ -640,19 +650,26 @@ R.building = () => {
   // Recorte da tarefa: blocos tocados neste turno + vizinhos (apagados) para dar contexto.
   const archBlocks = new Map((S.arch?.blocks || []).map(b => [b.id, b]));
   const scope = new Set([...tn.blocks, ...tn.added]);
+  const reads = new Set([...tn.reads].filter(id => !scope.has(id) && archBlocks.has(id)));
   const blocks = [];
   let ghostY = Math.max(0, ...[...archBlocks.values()].map(b => b.y)) + BH + 40;
   for (const id of scope) {
     const b = archBlocks.get(id) || { id, name: blockName(id), kind: kindOf(id), status: 'proposed', tech: [], files: [...tn.files.keys()].filter(p => moduleOf(p) === id), x: 0, y: (ghostY += BH + 30) };
     blocks.push(b);
   }
+  for (const id of reads) blocks.push(archBlocks.get(id));
+  const note = $('#build-note');
+  note.classList.toggle('hidden', blocks.length > 0);
+  note.textContent = blocks.length ? '' : tn.nreads
+    ? `Este pedido ainda não tocou em código: o agente leu ${tn.nreads} arquivo${tn.nreads > 1 ? 's' : ''} fora dos blocos da arquitetura.`
+    : 'Este pedido ainda não tocou em código.';
   const links = (S.arch?.links || []).filter(l => scope.has(l.from) || scope.has(l.to));
   for (const l of links) for (const id of [l.from, l.to]) if (!scope.has(id) && archBlocks.has(id) && !blocks.some(b => b.id === id)) blocks.push(archBlocks.get(id));
   const live = liveBlocks();
   // Reenquadra quando o recorte muda ou quando um bloco ganha a posição definitiva da arquitetura.
-  const key = blocks.filter(b => scope.has(b.id)).map(b => `${b.id}@${b.x},${b.y}`).sort().join();
+  const key = blocks.filter(b => scope.has(b.id) || reads.has(b.id)).map(b => `${b.id}@${b.x},${b.y}`).sort().join();
   if (Gb.scopeKey !== key) { Gb.scopeKey = key; Gb.fitted = false; }
-  Gb.set(blocks, links, x => x.id ? (scope.has(x.id) ? (live.has(x.id) ? 'building' : 'done') : 'faded') : (scope.has(x.from) && scope.has(x.to) ? '' : 'faded'));
+  Gb.set(blocks, links, x => x.id ? (scope.has(x.id) ? (live.has(x.id) ? 'building' : 'done') : reads.has(x.id) ? 'reading' : 'faded') : (scope.has(x.from) && scope.has(x.to) ? '' : 'faded'));
 };
 const DEP_ICON = { next: 'nextdotjs', vue: 'vuedotjs', '@neondatabase/serverless': 'postgresql', pg: 'postgresql', postgres: 'postgresql', sqlx: 'postgresql', '@supabase/supabase-js': 'supabase', '@prisma/client': 'prisma', 'drizzle-orm': 'drizzle', '@tauri-apps/api': 'tauri', tauri: 'tauri', 'better-sqlite3': 'sqlite', rusqlite: 'sqlite', redis: 'redis', ioredis: 'redis', mongodb: 'mongodb', mongoose: 'mongodb', wrangler: 'cloudflare', '@anthropic-ai/sdk': 'anthropic', anthropic: 'anthropic' };
 const depIcon = n => DEP_ICON[n] || (COLORS[n] ? n : COLORS[n.replace(/[^a-z0-9]/g, '')] ? n.replace(/[^a-z0-9]/g, '') : null);
@@ -676,7 +693,7 @@ function showCard(id, el) {
   const git = S.git?.files || {};
   const card = $('#ncard');
   card.innerHTML = `
-    <div><h3>${esc(b.name)}</h3><div class="meta"><span class="tag">${esc(KIND[b.kind] || b.kind)}</span><span class="tag ${b.status}">${esc(STATUS[b.status] || b.status)}</span><span>${esc(sys ? b.members.length + ' blocos' : b.id)}</span></div></div>
+    <div><h3>${esc(b.name)}</h3><div class="meta"><span class="tag">${esc(KIND[b.kind] || b.kind)}</span><span class="tag ${b.status}">${esc(STATUS[b.status] || b.status)}</span><span>${esc(sys ? b.members.length + (b.members.length > 1 ? ' blocos' : ' bloco') : b.id)}</span></div></div>
     ${sys ? '' : `<div><h4>Responsabilidade</h4><textarea id="resp" placeholder="Qual é o papel deste bloco no sistema?">${esc(b.responsibility)}</textarea>
       ${b.responsibility ? '' : '<button class="btn ghost press" id="describe" style="padding:4px 8px;font-size:12px">Descrever com o agente</button>'}</div>`}
     ${b.tech.length ? `<div><h4>Stack</h4><div class="logos">${b.tech.map(t => `<span><span class="ico" style="--m:url(icons/${t}.svg);background:${COLORS[t] || 'var(--fg-2)'}"></span>${esc(t)}</span>`).join('')}</div></div>` : ''}
@@ -883,7 +900,7 @@ $('#convo-toggle').onclick = () => { store.set('convo-collapsed', convo.classLis
   const saved = +store.get('convo-h');
   if (saved) convo.style.setProperty('--convo-h', saved + 'px');
   const sp = $('#splitter'); let start = null;
-  sp.addEventListener('pointerdown', e => { start = { y: e.clientY, h: convo.getBoundingClientRect().height }; sp.setPointerCapture(e.pointerId); sp.classList.add('drag'); document.body.classList.add('resizing'); });
+  sp.addEventListener('pointerdown', e => { start = { y: e.clientY, h: convo.getBoundingClientRect().height }; try { sp.setPointerCapture(e.pointerId); } catch {} sp.classList.add('drag'); document.body.classList.add('resizing'); });
   sp.addEventListener('pointermove', e => {
     if (!start) return;
     const hgt = Math.round(Math.min(innerHeight * .7, Math.max(90, start.h + start.y - e.clientY)));
@@ -895,30 +912,62 @@ const nearBottom = () => clist.scrollHeight - clist.scrollTop - clist.clientHeig
 function stick(force) { if (force || stick.auto) clist.scrollTop = clist.scrollHeight; }
 clist.addEventListener('scroll', () => stick.auto = nearBottom(), { passive: true });
 stick.auto = true;
-function addMsg(cls, html) {
-  const el = h('div', cls, html); clist.append(el); convo.classList.remove('empty');
-  while (clist.childElementCount > 300) clist.firstElementChild.remove();
+// Cada resposta do agente vira um bloco com o avatar do sapo; texto e ferramentas entram nele.
+let botBody = null;
+function append(el) {
+  clist.append(el); convo.classList.remove('empty');
+  while (clist.childElementCount > 200) clist.firstElementChild.remove();
   stick(); return el;
 }
+function addMsg(cls, html) {
+  if (cls === 'm-user') { botBody = null; return append(h('div', 'm-user', html)); }
+  const el = h('div', cls, html); bot().append(el); stick(); return el;
+}
+function bot() {
+  if (!botBody) {
+    const wrap = h('div', 'm-bot-wrap', `<img class="avatar" src="${$('#mascot-img').src}" alt="">`);
+    botBody = h('div', 'm-body'); wrap.append(botBody); append(wrap);
+  }
+  return botBody;
+}
 const TOOL_TARGET = i => i.command || i.pattern || i.url || i.query || i.description || '';
+const clip = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
+function diffHtml(oldS = '', newS = '') {
+  const o = oldS.split('\n'), n = newS.split('\n'), max = 8;
+  const rows = [...o.slice(0, max).map(l => `<div class="del">− ${esc(l)}</div>`), ...(o.length > max ? [`<div class="more">… ${o.length - max} linhas</div>`] : []),
+                ...n.slice(0, max).map(l => `<div class="add">+ ${esc(l)}</div>`), ...(n.length > max ? [`<div class="more">… ${n.length - max} linhas</div>`] : [])];
+  return `<div class="diff">${rows.join('')}</div>`;
+}
 function addTool(name, path, input) {
-  const target = path ? `<button data-open="${esc(path)}">${esc(path)}</button>` : `<span>${esc(String(TOOL_TARGET(input)).split('\n')[0].slice(0, 160))}</span>`;
-  const el = addMsg('m-tool', `<i class="st"></i><b>${esc(name)}</b>${target}`);
+  const target = path ? `<button class="tpath" data-open="${esc(path)}">${esc(path)}</button>` : `<code>${esc(clip(String(TOOL_TARGET(input)).split('\n')[0], 140))}</code>`;
+  let extra = '';
+  if (name === 'Edit' && input.old_string != null) extra = diffHtml(input.old_string, input.new_string);
+  else if (name === 'MultiEdit' && input.edits) extra = input.edits.slice(0, 3).map(e => diffHtml(e.old_string, e.new_string)).join('');
+  const meta = name === 'Write' && input.content != null ? `+${input.content.split('\n').length} linhas` : '';
+  const el = addMsg('tool', `<span class="tag">${esc(name)}</span>${target}<span class="meta">${meta}</span><i class="st"></i>${extra}`);
   const b = el.querySelector('[data-open]'); if (b) b.onclick = () => openFile(b.dataset.open);
   return el;
 }
+// Resultado da ferramenta: status e um resumo curto do que voltou (sem despejar o conteúdo).
+function toolDone(el, name, text, isError) {
+  el.querySelector('.st').className = 'st ' + (isError ? 'fail' : 'ok');
+  const meta = el.querySelector('.meta'), lines = text.split('\n').filter(l => l.trim());
+  if (name === 'Read') meta.textContent = `${lines.length} linhas`;
+  else if (name === 'Bash' || isError) { const last = lines.at(-1) || (isError ? 'erro' : 'ok'); meta.textContent = clip(last.trim(), 70); meta.title = clip(text, 2000); }
+  else if (['Grep', 'Glob'].includes(name)) meta.textContent = `${lines.length} resultado${lines.length === 1 ? '' : 's'}`;
+}
 let live = null, liveRaf = 0;
 function liveText(t) {
-  if (!live) live = { el: addMsg('m-bot live', ''), text: '' };
+  if (!live) live = { el: addMsg('m-text live', ''), text: '' };
   live.text += t;
   if (!liveRaf) liveRaf = requestAnimationFrame(() => { liveRaf = 0; if (live) { live.el.textContent = live.text; stick(); } });
 }
 function finalText(text) {
-  if (live) { live.el.className = 'm-bot'; live.el.innerHTML = md(text); live = null; }
-  else addMsg('m-bot', md(text));
+  if (live) { live.el.className = 'm-text'; live.el.innerHTML = md(text); live = null; }
+  else addMsg('m-text', md(text));
   stick();
 }
-function endLive() { if (live) { live.el.className = 'm-bot'; live.el.innerHTML = md(live.text); live = null; } }
+function endLive() { if (live) { live.el.className = 'm-text'; live.el.innerHTML = md(live.text); live = null; } }
 
 // ---------- visualizador de arquivos ----------
 const IMG = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i, MD = /\.(md|markdown|mdx)$/i;
