@@ -40,6 +40,8 @@ pub struct PermissionRequest {
     pub request_id: String,
     pub tool_name: String,
     pub input: Value,
+    /// Sugestões do próprio claude para não perguntar de novo (modo da sessão ou regras do projeto).
+    pub suggestions: Value,
 }
 
 /// Decisão do usuário para um [`PermissionRequest`].
@@ -49,6 +51,8 @@ pub enum PermissionDecision {
     /// Permite com a entrada alterada. Usado para responder o `AskUserQuestion`
     /// (a entrada original + `answers`).
     AllowWith(Value),
+    /// Permite e aplica as sugestões (ex.: aceitar edições na sessão, `npm install *` no projeto).
+    AllowAlways(Value),
     Deny { message: String },
 }
 
@@ -97,6 +101,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                 request_id: s(&v, "request_id"),
                 tool_name: v.pointer("/request/tool_name").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 input: v.pointer("/request/input").cloned().unwrap_or(Value::Null),
+                suggestions: v.pointer("/request/permission_suggestions").cloned().unwrap_or(Value::Null),
             })]
         }
         Some("control_response") => vec![Event::ControlResponse {
@@ -134,6 +139,7 @@ pub fn permission_response(req: &PermissionRequest, decision: &PermissionDecisio
     let inner = match decision {
         PermissionDecision::Allow => json!({"behavior": "allow", "updatedInput": req.input}),
         PermissionDecision::AllowWith(input) => json!({"behavior": "allow", "updatedInput": input}),
+        PermissionDecision::AllowAlways(perms) => json!({"behavior": "allow", "updatedInput": req.input, "updatedPermissions": perms}),
         PermissionDecision::Deny { message } => json!({"behavior": "deny", "message": message}),
     };
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": req.request_id, "response": inner}})

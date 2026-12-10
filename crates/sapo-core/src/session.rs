@@ -42,6 +42,8 @@ pub struct SessionConfig {
     pub append_system_prompt: Option<String>,
     /// Nível de esforço (`low`, `medium`, `high`, `xhigh`, `max`). `None` = padrão do claude.
     pub effort: Option<String>,
+    /// Modo de permissão (`default`, `acceptEdits`, `auto`, `plan`...). `None` = padrão do claude.
+    pub permission_mode: Option<String>,
 }
 
 impl SessionConfig {
@@ -55,6 +57,7 @@ impl SessionConfig {
             setting_sources: None,
             append_system_prompt: None,
             effort: None,
+            permission_mode: None,
         }
     }
 
@@ -78,6 +81,9 @@ impl SessionConfig {
         a.push(self.mcp_config.clone().unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()));
         if let Some(s) = &self.setting_sources {
             a.extend(["--setting-sources".into(), s.clone()]);
+        }
+        if let Some(m) = &self.permission_mode {
+            a.extend(["--permission-mode".into(), m.clone()]);
         }
         if let Some(e) = &self.effort {
             a.push(format!("--effort={e}"));

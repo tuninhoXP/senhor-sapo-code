@@ -37,7 +37,6 @@ struct AppState {
     agent: Mutex<Option<mpsc::Sender<Cmd>>>,
     watcher: Mutex<Option<Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>>>,
     tasks: Mutex<HashMap<String, u32>>,
-    agent_pid: std::sync::Arc<Mutex<Option<u32>>>,
 }
 
 enum Cmd {
@@ -312,6 +311,8 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
     let mut session_id: Option<String> = None;
     let mut model: Option<String> = None;
     let mut effort: Option<String> = None;
+    // Padrão: edições de arquivo não perguntam; comandos (Bash, rede) ainda perguntam.
+    let mut mode: Option<String> = Some("acceptEdits".into());
     let mut pending: HashMap<String, PermissionRequest> = HashMap::new();
     let mut busy = false;
 
@@ -336,10 +337,11 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
                     cfg.resume = session_id.clone();
                     cfg.model = model.clone();
                     cfg.effort = effort.clone();
+                    cfg.permission_mode = mode.clone();
                     cfg.append_system_prompt = Some(DECISION_PROMPT.into());
                     status(&app, "starting");
                     match Session::spawn(&cfg).await {
-                        Ok(s) => { *app.state::<AppState>().agent_pid.lock().unwrap() = s.pid(); session = Some(s); status(&app, "ready"); }
+                        Ok(s) => { session = Some(s); status(&app, "ready"); }
                         Err(e) => { let _ = app.emit("agent", json!({"kind": "error", "data": e.to_string()})); continue; }
                     }
                 }
@@ -348,10 +350,17 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
                     Cmd::Warm => Ok(()),
                     Cmd::Send(text) => { busy = true; status(&app, "working"); s.send(&text).await }
                     Cmd::Decide(id, d) => match pending.remove(&id) {
-                        Some(req) => s.decide(&req, d).await,
+                        // "Sempre": aplica as sugestões que o próprio claude mandou no pedido.
+                        Some(req) => {
+                            let d = match d { PermissionDecision::AllowAlways(_) => PermissionDecision::AllowAlways(req.suggestions.clone()), d => d };
+                            s.decide(&req, d).await
+                        }
                         None => Ok(()),
                     },
                     Cmd::Control(id, req) => {
+                        if req.get("subtype").and_then(Value::as_str) == Some("set_permission_mode") {
+                            mode = req.get("mode").and_then(Value::as_str).map(str::to_owned);
+                        }
                         if req.get("subtype").and_then(Value::as_str) == Some("set_model") {
                             model = req.get("model").and_then(Value::as_str).map(str::to_owned);
                         }
@@ -399,6 +408,8 @@ async fn agent_send(app: AppHandle, state: State<'_, AppState>, text: String) ->
 struct Decision {
     request_id: String,
     allow: bool,
+    #[serde(default)]
+    always: bool,
     updated_input: Option<Value>,
     message: Option<String>,
 }
@@ -407,6 +418,7 @@ struct Decision {
 async fn agent_decide(app: AppHandle, state: State<'_, AppState>, decision: Decision) -> Res<()> {
     let r = root(&state)?;
     let d = match (decision.allow, decision.updated_input) {
+        (true, _) if decision.always => PermissionDecision::AllowAlways(Value::Null),
         (true, Some(input)) => PermissionDecision::AllowWith(input),
         (true, None) => PermissionDecision::Allow,
         (false, _) => PermissionDecision::Deny { message: decision.message.unwrap_or_else(|| "Negado pelo usuário".into()) },
@@ -527,26 +539,56 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// CPU e RAM do app e do agente (claude), lidos do `ps`. Barato: chamado a cada poucos segundos.
+/// Desempenho do app que está sendo testado: o servidor local subido pelo botão ▷.
 #[derive(Serialize, Default)]
-struct ProcStat { cpu: f32, rss_mb: f32 }
-#[derive(Serialize, Default)]
-struct PerfStats { app: ProcStat, agent: Option<ProcStat> }
+struct ServerStats { running: bool, cpu: f32, rss_mb: f32, procs: u32, http_ms: Option<u64>, status: Option<u16> }
 
 #[tauri::command]
-fn perf_stats(state: State<'_, AppState>) -> Res<PerfStats> {
-    let me = std::process::id();
-    let agent = *state.agent_pid.lock().unwrap();
-    let pids: Vec<String> = std::iter::once(me).chain(agent).map(|p| p.to_string()).collect();
-    let out = std::process::Command::new("ps").args(["-o", "pid=,pcpu=,rss=", "-p", &pids.join(",")]).output().map_err(|e| e.to_string())?;
-    let mut st = PerfStats::default();
-    for l in String::from_utf8_lossy(&out.stdout).lines() {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        if f.len() < 3 { continue; }
-        let s = ProcStat { cpu: f[1].parse().unwrap_or(0.0), rss_mb: f[2].parse::<f32>().unwrap_or(0.0) / 1024.0 };
-        if f[0] == me.to_string() { st.app = s } else { st.agent = Some(s) }
+async fn perf_stats(state: State<'_, AppState>, url: Option<String>) -> Res<ServerStats> {
+    let pid = state.tasks.lock().unwrap().get("dev").copied();
+    let Some(pid) = pid else { return Ok(ServerStats::default()) };
+    tauri::async_runtime::spawn_blocking(move || {
+        // O servidor roda num grupo de processos próprio (pnpm -> next -> node...): soma o grupo todo.
+        let out = std::process::Command::new("ps").args(["-axo", "pgid=,pcpu=,rss="]).output().map_err(|e| e.to_string())?;
+        let mut st = ServerStats { running: true, ..Default::default() };
+        for l in String::from_utf8_lossy(&out.stdout).lines() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() == 3 && f[0] == pid.to_string() {
+                st.cpu += f[1].parse::<f32>().unwrap_or(0.0);
+                st.rss_mb += f[2].parse::<f32>().unwrap_or(0.0) / 1024.0;
+                st.procs += 1;
+            }
+        }
+        if let Some((ms, status)) = url.as_deref().and_then(http_probe) {
+            st.http_ms = Some(ms);
+            st.status = Some(status);
+        }
+        Ok(st)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// GET simples na URL local: tempo até a primeira linha da resposta e o código HTTP.
+/// Só localhost/127.0.0.1 (nunca sai da máquina); limite de 2 s.
+fn http_probe(url: &str) -> Option<(u64, u16)> {
+    use std::io::{BufRead, BufReader, Write};
+    let rest = url.strip_prefix("http://")?;
+    let (hostport, path) = rest.split_once('/').map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
+    let host = hostport.split(':').next()?;
+    if host != "localhost" && host != "127.0.0.1" {
+        return None;
     }
-    Ok(st)
+    let port: u16 = hostport.split(':').nth(1).and_then(|p| p.parse().ok()).unwrap_or(80);
+    let start = std::time::Instant::now();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\nUser-Agent: senhor-sapo\r\n\r\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    let status = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some((start.elapsed().as_millis() as u64, status))
 }
 
 /// Abre um link http(s) no navegador padrão (ex.: o servidor local).
@@ -716,6 +758,23 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
         assert!(inside(&root, "link/x.txt").is_err());
+    }
+
+    #[test]
+    fn probe_only_local_and_reads_status() {
+        assert!(http_probe("http://example.com/").is_none());
+        assert!(http_probe("https://localhost:3000").is_none());
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = l.accept().unwrap();
+            let mut b = [0u8; 256];
+            let _ = c.read(&mut b);
+            c.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        });
+        let (_, status) = http_probe(&format!("http://localhost:{port}/")).unwrap();
+        assert_eq!(status, 204);
     }
 
     #[test]

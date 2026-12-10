@@ -25,7 +25,9 @@ fn parses_permission_request_and_answers_it() {
     assert_eq!(allow["response"]["response"]["behavior"], "allow");
     assert_eq!(allow["response"]["response"]["updatedInput"]["file_path"], "a.txt");
 
-    let req2 = PermissionRequest { request_id: "r2".into(), tool_name: "Bash".into(), input: serde_json::json!({}) };
+    let req2 = PermissionRequest { request_id: "r2".into(), tool_name: "Bash".into(), input: serde_json::json!({}), suggestions: serde_json::Value::Null };
+    let always = permission_response(&req2, &PermissionDecision::AllowAlways(serde_json::json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}])));
+    assert_eq!(always["response"]["response"]["updatedPermissions"][0]["mode"], "acceptEdits");
     let deny = permission_response(&req2, &PermissionDecision::Deny { message: "não".into() });
     assert_eq!(deny["response"]["response"]["behavior"], "deny");
 }

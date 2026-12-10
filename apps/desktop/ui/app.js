@@ -99,6 +99,7 @@ async function openProject(path) {
       files: new Map(), turn: newTurn(), todos: [], decisions: [], msgs: [] });
     Ga.fitted = false;
     store.set('last-project', p.root);
+    invoke('agent_control', { requestId: 'mode-init', request: { subtype: 'set_permission_mode', mode: store.get('perm-mode') || 'acceptEdits' } }).catch(() => {});
     if (S.effort) invoke('agent_control', { requestId: 'effort-init', request: { subtype: 'sapo_set_effort', effort: S.effort } }).catch(() => {});
     $('#pname').textContent = p.name;
     $('#convo-list').replaceChildren(); $('#convo').classList.remove('has'); live = null; botBody = null;
@@ -301,7 +302,6 @@ listen('agent', ev => {
     if (data.response?.model) S.modelId = data.response.model;
     return render('model');
   }
-  if ((kind === 'text_delta' || kind === 'tool_use') && S.turnStart && !S.ttft) { S.ttft = Date.now() - S.turnStart; render('perf'); }
   if (kind === 'text_delta') return liveText(data.text);
   if (kind === 'text') return finalText(data.text);
   if (kind === 'tool_use') return onToolUse(data);
@@ -311,7 +311,6 @@ listen('agent', ev => {
     const secs = S.turnStart ? Math.round((Date.now() - S.turnStart) / 1000) : null;
     const bits = [secs != null ? `concluído em ${secs < 60 ? secs + ' s' : Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s'}` : 'concluído', data.cost_usd ? `US$ ${data.cost_usd.toFixed(2)} equivalente` : ''].filter(Boolean);
     endLive(); addMsg('m-meta', esc(bits.join(' · ')));
-    S.lastTurn = { ttft: S.ttft, api: data.api_ms, total: data.duration_ms }; render('perf');
     return endTurn(data);
   }
 });
@@ -810,14 +809,28 @@ R.decision = () => {
 };
 
 // ---------- permissões ----------
+// Texto do "Sempre" a partir da sugestão do próprio claude (diz exatamente o que fica liberado).
+function alwaysLabel(sug) {
+  if (!Array.isArray(sug) || !sug.length) return null;
+  const s = sug[0], where = s.destination === 'session' ? 'nesta sessão' : 'neste projeto';
+  if (s.type === 'setMode') return { label: s.mode === 'acceptEdits' ? 'Aceitar edições nesta sessão' : `Modo ${s.mode} ${where}`, mode: s.mode };
+  if (s.type === 'addRules') {
+    const rules = [...new Set(sug.flatMap(x => (x.rules || []).map(r => r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)))];
+    return { label: `Sempre ${where}`, title: rules.join('\n') };
+  }
+  return null;
+}
 function showPermission(req) {
   const p = $('#perm'), i = req.input || {};
   const what = i.command || i.file_path || i.url || i.pattern || JSON.stringify(i).slice(0, 120);
+  const al = alwaysLabel(req.suggestions);
   p.innerHTML = `<div><strong>Permitir ${esc(req.tool_name)}?</strong><code>${esc(rel(what))}</code>${i.description ? `<span class="muted">${esc(i.description)}</span>` : ''}</div>
-    <div class="decide-bar"><button class="btn ghost press" data-a="0">Negar</button><button class="btn primary press" data-a="1">Permitir</button></div>`;
+    <div class="decide-bar"><button class="btn ghost press" data-a="0">Negar</button>${al ? `<button class="btn ghost press" data-a="2" title="${esc(al.title || '')}">${esc(al.label)}</button>` : ''}<button class="btn primary press" data-a="1">Permitir</button></div>`;
   p.classList.remove('hidden');
   p.querySelectorAll('button').forEach(b => b.onclick = () => {
-    invoke('agent_decide', { decision: { request_id: req.request_id, allow: b.dataset.a === '1' } }).catch(e => toast(String(e)));
+    const a = b.dataset.a;
+    invoke('agent_decide', { decision: { request_id: req.request_id, allow: a !== '0', always: a === '2' } }).catch(e => toast(String(e)));
+    if (a === '2' && al?.mode) { pmode.value = al.mode; store.set('perm-mode', al.mode); }
     p.classList.add('hidden');
   });
 }
@@ -1218,24 +1231,54 @@ render('panel', 'stack', 'building', 'decision', 'git', 'convo');
   window.__perfReset = () => { long = 0; };
 })();
 
-// ---------- desempenho (sidebar direita) ----------
-// CPU/RAM pelo ps a cada 3 s, só com a janela visível; latências vêm dos próprios eventos.
-const secs = ms => ms == null ? '—' : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
-const proc = p => `${p.cpu.toFixed(1)}% · ${p.rss_mb.toFixed(0)} MB`;
-R.perf = () => {
-  const t = S.agent === 'working' ? { ttft: S.ttft } : (S.lastTurn || {});
-  $('#pf-ttft').textContent = secs(t.ttft);
-  $('#pf-api').textContent = secs(t.api);
-  $('#pf-turn').textContent = S.agent === 'working' && S.turnStart ? 'em andamento' : secs(t.total);
-};
+// ---------- desempenho do app em teste (o servidor local do ▷) ----------
+// CPU/RAM do grupo de processos do servidor e tempo de resposta HTTP, a cada 3 s, só com a janela visível.
+R.perf = () => {};
 async function pollPerf() {
-  if (!document.hidden && T) {
+  if (!document.hidden && T && S.root) {
     try {
-      const p = await invoke('perf_stats');
-      $('#pf-app').textContent = proc(p.app);
-      $('#pf-agent').textContent = p.agent ? proc(p.agent) : 'dormindo';
+      const p = await invoke('perf_stats', { url: S.tasks.dev?.url || null });
+      $('#pf-state').textContent = p.running ? 'rodando' : 'parado';
+      $('#pf-hint').classList.toggle('hidden', p.running); $('#pf-grid').classList.toggle('hidden', !p.running);
+      if (p.running) {
+        $('#pf-http').textContent = p.http_ms != null ? `${p.http_ms} ms · ${p.status}` : (S.tasks.dev?.url ? 'sem resposta' : 'aguardando URL');
+        $('#pf-http').className = p.status >= 500 || (p.http_ms == null && S.tasks.dev?.url) ? 'bad' : p.http_ms > 800 ? 'warn' : '';
+        $('#pf-cpu').textContent = `${p.cpu.toFixed(1)}%`;
+        $('#pf-ram').textContent = `${p.rss_mb.toFixed(0)} MB`;
+        $('#pf-procs').textContent = p.procs;
+        $('#pf-url').textContent = S.tasks.dev?.url || '—';
+      }
     } catch {}
   }
   setTimeout(pollPerf, 3000);
 }
 pollPerf();
+
+// ---------- modo de permissão ----------
+const pmode = $('#pmode');
+pmode.value = store.get('perm-mode') || 'acceptEdits';
+pmode.onchange = () => {
+  store.set('perm-mode', pmode.value);
+  invoke('agent_control', { requestId: 'mode-' + Date.now(), request: { subtype: 'set_permission_mode', mode: pmode.value } }).catch(e => toast(String(e)));
+};
+
+// ---------- sidebars arrastáveis (como no Claude) ----------
+(() => {
+  const app = $('.app'), root = document.documentElement;
+  const w = { l: +store.get('w-left') || 248, r: +store.get('w-right') || 300 };
+  const apply = () => { root.style.setProperty('--w-left', w.l + 'px'); root.style.setProperty('--w-right', w.r + 'px'); };
+  apply();
+  for (const [side, el] of [['l', $('#lside')], ['r', $('#rside')]]) {
+    const grip = h('div', `grip grip-${side}`); grip.title = 'Arraste para redimensionar · duplo clique volta ao padrão'; el.append(grip);
+    let start = null;
+    grip.addEventListener('pointerdown', e => { start = { x: e.clientX, w: w[side] }; try { grip.setPointerCapture(e.pointerId); } catch {} document.body.classList.add('resizing-x'); });
+    grip.addEventListener('pointermove', e => {
+      if (!start) return;
+      const d = side === 'l' ? e.clientX - start.x : start.x - e.clientX;
+      w[side] = Math.round(Math.min(side === 'l' ? 420 : 520, Math.max(side === 'l' ? 180 : 220, start.w + d)));
+      apply();
+    });
+    grip.addEventListener('pointerup', () => { if (!start) return; start = null; document.body.classList.remove('resizing-x'); store.set(side === 'l' ? 'w-left' : 'w-right', w[side]); });
+    grip.addEventListener('dblclick', () => { w[side] = side === 'l' ? 248 : 300; apply(); store.set(side === 'l' ? 'w-left' : 'w-right', w[side]); });
+  }
+})();
