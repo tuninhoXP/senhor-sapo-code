@@ -1,6 +1,6 @@
 [package]
 name = "senhor-sapo-code"
-version = "0.1.0"
+version = "0.1.1"
 description = "App desktop leve para o Claude Code"
 edition.workspace = true
 license.workspace = true

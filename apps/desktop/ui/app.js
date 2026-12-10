@@ -2,7 +2,7 @@
 // Tudo que aparece vem de eventos reais: do claude (`agent`), do disco (`fs`) e dos processos (`task`).
 
 const T = window.__TAURI__;
-if (T) document.documentElement.classList.add('tauri');
+if (T) document.documentElement.classList.add('tauri', navigator.platform.startsWith('Mac') ? 'mac' : 'other');
 const invoke = (cmd, args) => T ? T.core.invoke(cmd, args) : Promise.reject(new Error('Abra pelo app Senhor Sapo Code'));
 const listen = (ev, fn) => T && T.event.listen(ev, e => fn(e.payload));
 

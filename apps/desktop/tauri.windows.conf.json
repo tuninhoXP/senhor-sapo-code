@@ -1,0 +1,4 @@
+{
+  "app": { "windows": [{ "label": "main", "title": "Senhor Sapo Code", "width": 1320, "height": 840, "minWidth": 960, "minHeight": 620, "transparent": false, "decorations": true }] },
+  "bundle": { "active": true, "targets": ["nsis", "msi"], "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

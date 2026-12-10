@@ -498,13 +498,14 @@ async fn task_start(app: AppHandle, state: State<'_, AppState>, kind: String) ->
         return Err("Já está rodando".into());
     }
 
-    let mut child = tokio::process::Command::new(&cmd.program)
-        .args(&cmd.args)
-        .current_dir(&r)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true)
+    let mut command = tokio::process::Command::new(&cmd.program);
+    command.args(&cmd.args).current_dir(&r).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    // Grupo de processos próprio: parar/medir pega pnpm -> next -> node juntos.
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x0000_0200 | 0x0800_0000); // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    let mut child = command
         .spawn()
         .map_err(|e| format!("{}: {e}", cmd.program))?;
     let pid = child.id().unwrap_or_default();
@@ -532,7 +533,10 @@ async fn task_start(app: AppHandle, state: State<'_, AppState>, kind: String) ->
 #[tauri::command]
 fn task_stop(state: State<'_, AppState>, kind: String) -> Res<()> {
     let pid = state.tasks.lock().unwrap().get(&kind).copied().ok_or("Não está rodando")?;
+    #[cfg(unix)]
     std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -715,10 +719,14 @@ async fn perf_stats(state: State<'_, AppState>, url: Option<String>) -> Res<Serv
     let pid = state.tasks.lock().unwrap().get("dev").copied();
     let Some(pid) = pid else { return Ok(ServerStats::default()) };
     tauri::async_runtime::spawn_blocking(move || {
-        // O servidor roda num grupo de processos próprio (pnpm -> next -> node...): soma o grupo todo.
-        let out = std::process::Command::new("ps").args(["-axo", "pgid=,pcpu=,rss="]).output().map_err(|e| e.to_string())?;
         let mut st = ServerStats { running: true, ..Default::default() };
-        for l in String::from_utf8_lossy(&out.stdout).lines() {
+        // O servidor roda num grupo de processos próprio (pnpm -> next -> node...): soma o grupo todo.
+        // (No Windows não há `ps`: mostra só a latência HTTP.)
+        #[cfg(unix)]
+        let out = std::process::Command::new("ps").args(["-axo", "pgid=,pcpu=,rss="]).output().map_err(|e| e.to_string())?.stdout;
+        #[cfg(not(unix))]
+        let out: Vec<u8> = Vec::new();
+        for l in String::from_utf8_lossy(&out).lines() {
             let f: Vec<&str> = l.split_whitespace().collect();
             if f.len() == 3 && f[0] == pid.to_string() {
                 st.cpu += f[1].parse::<f32>().unwrap_or(0.0);
@@ -772,7 +780,20 @@ fn open_url(url: String) -> Res<()> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("Só links http(s)".into());
     }
-    std::process::Command::new("open").arg(url).status().map_err(|e| e.to_string())?;
+    open_with_system(&url, false)
+}
+
+/// Abre um link/arquivo com o programa do sistema; `reveal` mostra o arquivo na pasta.
+fn open_with_system(target: &str, reveal: bool) -> Res<()> {
+    #[cfg(target_os = "macos")]
+    let mut c = { let mut c = std::process::Command::new("open"); if reveal { c.arg("-R"); } c.arg(target); c };
+    #[cfg(windows)]
+    let mut c = if reveal { let mut c = std::process::Command::new("explorer"); c.arg(format!("/select,{target}")); c }
+        else { let mut c = std::process::Command::new("cmd"); c.args(["/C", "start", "", target]); c };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut c = { let t = if reveal { Path::new(target).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() } else { target.to_owned() };
+        let mut c = std::process::Command::new("xdg-open"); c.arg(t); c };
+    c.spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -856,13 +877,16 @@ fn delete_entry(state: State<'_, AppState>, path: String) -> Res<()> {
 fn reveal_entry(state: State<'_, AppState>, path: String) -> Res<()> {
     let r = root(&state)?;
     let full = inside(&r, &path)?;
-    std::process::Command::new("open").arg("-R").arg(full).status().map_err(|e| e.to_string())?;
-    Ok(())
+    open_with_system(&full.to_string_lossy(), true)
 }
 
 /// Apps abertos pelo Finder não herdam o PATH do shell (npx, cargo, claude somem).
 /// O PATH vem do shell interativo (`-i` lê o .zshrc, onde costumam ficar node, pnpm, nvm...),
 /// entre marcadores e com limite de 3 s para um .zshrc lento não travar a abertura.
+#[cfg(not(unix))]
+fn inherit_shell_path() {} // No Windows os apps já herdam o PATH do usuário.
+
+#[cfg(unix)]
 fn inherit_shell_path() {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     let run = |args: &[&str]| -> Option<String> {
