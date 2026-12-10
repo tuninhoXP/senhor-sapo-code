@@ -1,0 +1,495 @@
+//! Senhor Sapo Code: ponte entre o `sapo-core` e a UI (Tauri).
+//!
+//! Eventos para a UI:
+//! - `agent`: eventos do claude (`{kind, data}`) e status (`{kind: "status", data}`).
+//! - `fs`: arquivos mudaram (já com o git recalculado).
+//! - `task`: saída do servidor local / deploy.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use notify_debouncer_mini::{new_debouncer, notify::RecursiveMode, Debouncer};
+use sapo_core::protocol::{Event, PermissionDecision, PermissionRequest};
+use sapo_core::{arch, graph, stack, tasks, workspace, Session, SessionConfig};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc;
+
+/// Sessão parada por este tempo é encerrada; volta com `--resume` na próxima mensagem.
+const IDLE: Duration = Duration::from_secs(10 * 60);
+/// Pede ao agente para expor decisões de arquitetura como escolhas visuais.
+const DECISION_PROMPT: &str = "Quando houver uma decisão de arquitetura relevante (banco, framework, estrutura, \
+protocolo, hospedagem), não decida sozinho: use a ferramenta AskUserQuestion com 2 a 4 alternativas reais, \
+trade-offs objetivos na description e, no preview, um diagrama curto em texto de como cada opção ficaria neste projeto. \
+O projeto mantém a arquitetura em .sapo/architecture.json (blocos com id, name, kind, responsibility, status, x, y). \
+Ao planejar módulos que ainda não existem, você pode adicionar blocos com status \"proposed\" e id igual à pasta futura; \
+o usuário revisa antes de incorporar. Nunca altere x/y nem remova blocos existentes.";
+
+#[derive(Default)]
+struct AppState {
+    root: Mutex<Option<PathBuf>>,
+    agent: Mutex<Option<mpsc::Sender<Cmd>>>,
+    watcher: Mutex<Option<Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>>>,
+    tasks: Mutex<HashMap<String, u32>>,
+}
+
+enum Cmd {
+    Warm,
+    Send(String),
+    Decide(String, PermissionDecision),
+    Control(String, Value),
+}
+
+type Res<T> = Result<T, String>;
+
+fn root(state: &State<AppState>) -> Res<PathBuf> {
+    state.root.lock().unwrap().clone().ok_or_else(|| "Nenhum projeto aberto".into())
+}
+
+// ---------- projeto ----------
+
+#[derive(Serialize)]
+struct Project {
+    root: String,
+    name: String,
+    tree: Vec<workspace::Entry>,
+    git: Option<workspace::GitState>,
+    stack: Vec<stack::Tech>,
+    dev: Option<tasks::ProjectCommand>,
+    deploy: Option<tasks::ProjectCommand>,
+}
+
+#[tauri::command]
+async fn open_project(app: AppHandle, state: State<'_, AppState>, path: String) -> Res<Project> {
+    let root = PathBuf::from(&path).canonicalize().map_err(|e| e.to_string())?;
+    *state.root.lock().unwrap() = Some(root.clone());
+    *state.agent.lock().unwrap() = None; // encerra a sessão do projeto anterior
+    *state.watcher.lock().unwrap() = Some(watch(app.clone(), root.clone()).map_err(|e| e.to_string())?);
+    ensure_agent(&app, &state, &root).send(Cmd::Warm).await.map_err(|e| e.to_string())?;
+
+    let r = root.clone();
+    tauri::async_runtime::spawn_blocking(move || Project {
+        name: r.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        tree: workspace::tree(&r, 20_000),
+        git: workspace::git_state(&r),
+        stack: stack::detect(&r),
+        dev: tasks::dev(&r),
+        deploy: tasks::deploy(&r),
+        root: r.to_string_lossy().into_owned(),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn refresh_tree(state: State<'_, AppState>) -> Res<Vec<workspace::Entry>> {
+    let r = root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || workspace::tree(&r, 20_000)).await.map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct ArchState {
+    arch: arch::Architecture,
+    report: arch::SyncReport,
+}
+
+/// Lê `.sapo/architecture.json`, junta com a análise estática atual e salva se algo mudou.
+#[tauri::command]
+async fn arch_sync(state: State<'_, AppState>) -> Res<ArchState> {
+    let r = root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut a = arch::load(&r).unwrap_or_default();
+        let report = arch::sync(&mut a, &graph::build(&r, 5_000), &stack::detect(&r));
+        if report.changed {
+            arch::save(&r, &a).map_err(|e| e.to_string())?;
+        }
+        Ok(ArchState { arch: a, report })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Só lê o arquivo (quando o agente ou o usuário o editou).
+#[tauri::command]
+fn arch_load(state: State<'_, AppState>) -> Res<Option<arch::Architecture>> {
+    Ok(arch::load(&root(&state)?))
+}
+
+#[derive(Deserialize)]
+struct Patch {
+    id: String,
+    x: Option<f64>,
+    y: Option<f64>,
+    responsibility: Option<String>,
+    /// accept | ignore
+    review: Option<String>,
+    note: Option<String>,
+    decision: Option<String>,
+}
+
+#[tauri::command]
+fn arch_patch(state: State<'_, AppState>, patches: Vec<Patch>) -> Res<arch::Architecture> {
+    let r = root(&state)?;
+    let mut a = arch::load(&r).unwrap_or_default();
+    for p in patches {
+        let Some(b) = a.blocks.iter_mut().find(|b| b.id == p.id) else { continue };
+        if let (Some(x), Some(y)) = (p.x, p.y) {
+            b.x = x;
+            b.y = y;
+        }
+        if let Some(t) = p.responsibility {
+            b.responsibility = t;
+        }
+        if let Some(t) = p.note {
+            b.history.push(arch::Note { at: arch::now(), text: t });
+            if b.history.len() > 50 {
+                b.history.remove(0);
+            }
+        }
+        if let Some(t) = p.decision {
+            b.decisions.push(arch::Note { at: arch::now(), text: t });
+        }
+        match p.review.as_deref() {
+            Some("accept") => {
+                b.status = if b.files.is_empty() && !b.id.contains(':') { "planned" } else { "implemented" }.into();
+                b.history.push(arch::Note { at: arch::now(), text: "Incorporado à arquitetura".into() });
+                for l in a.links.iter_mut().filter(|l| l.status == "proposed" && (l.from == p.id || l.to == p.id)) {
+                    l.status = "implemented".into();
+                }
+            }
+            Some("ignore") => b.status = "ignored".into(),
+            _ => {}
+        }
+    }
+    arch::save(&r, &a).map_err(|e| e.to_string())?;
+    Ok(a)
+}
+
+#[tauri::command]
+async fn read_file(state: State<'_, AppState>, path: String) -> Res<String> {
+    let r = root(&state)?;
+    let full = r.join(&path).canonicalize().map_err(|e| e.to_string())?;
+    if !full.starts_with(&r) {
+        return Err("Fora do projeto".into());
+    }
+    let meta = std::fs::metadata(&full).map_err(|e| e.to_string())?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return Err("Arquivo grande demais para pré-visualizar".into());
+    }
+    std::fs::read_to_string(full).map_err(|e| e.to_string())
+}
+
+// ---------- watcher ----------
+
+fn watch(app: AppHandle, root: PathBuf) -> notify_debouncer_mini::notify::Result<Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>> {
+    let ignore = {
+        let mut b = ignore::gitignore::GitignoreBuilder::new(&root);
+        b.add(root.join(".gitignore"));
+        b.build().ok()
+    };
+    let r = root.clone();
+    let mut deb = new_debouncer(Duration::from_millis(350), move |res: notify_debouncer_mini::DebounceEventResult| {
+        // Rescan = o SO perdeu eventos: avisa a UI para recarregar tudo.
+        let events = match res {
+            Ok(notify_debouncer_mini::DebouncedEventBatch::Events(ev)) => ev,
+            Ok(_) => {
+                let _ = app.emit("fs", json!({"paths": [{"path": "", "exists": false}], "git": workspace::git_state(&r)}));
+                return;
+            }
+            Err(_) => return,
+        };
+        let mut paths = Vec::new();
+        let mut git_changed = false;
+        for e in events {
+            let Ok(rel) = e.path.strip_prefix(&r) else { continue };
+            let rel_s = rel.to_string_lossy().replace('\\', "/");
+            if rel_s.starts_with(".git/") || rel_s == ".git" {
+                git_changed |= rel_s == ".git/index" || rel_s == ".git/HEAD" || rel_s.starts_with(".git/refs");
+                continue;
+            }
+            if rel_s.split('/').any(|c| c == "node_modules" || c == "target") {
+                continue;
+            }
+            if let Some(ig) = &ignore {
+                if ig.matched_path_or_any_parents(rel, e.path.is_dir()).is_ignore() {
+                    continue;
+                }
+            }
+            paths.push(json!({"path": rel_s, "exists": e.path.exists()}));
+        }
+        if paths.is_empty() && !git_changed {
+            return;
+        }
+        let _ = app.emit("fs", json!({"paths": paths, "git": workspace::git_state(&r)}));
+    })?;
+    deb.watcher().watch(&root, RecursiveMode::Recursive)?;
+    Ok(deb)
+}
+
+// ---------- agente ----------
+
+fn ensure_agent(app: &AppHandle, state: &State<AppState>, root: &Path) -> mpsc::Sender<Cmd> {
+    let mut slot = state.agent.lock().unwrap();
+    if let Some(tx) = slot.as_ref().filter(|tx| !tx.is_closed()) {
+        return tx.clone();
+    }
+    let (tx, rx) = mpsc::channel(64);
+    tauri::async_runtime::spawn(run_agent(app.clone(), root.to_path_buf(), rx));
+    *slot = Some(tx.clone());
+    tx
+}
+
+fn status(app: &AppHandle, s: &str) {
+    let _ = app.emit("agent", json!({"kind": "status", "data": s}));
+}
+
+/// Corta conteúdo grande antes de mandar para a UI (resultado de Read pode ter MBs).
+fn trim(v: Value) -> Value {
+    match v {
+        Value::String(s) if s.len() > 4000 => {
+            let mut end = 4000;
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            Value::String(format!("{}…", &s[..end]))
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(trim).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, trim(v))).collect()),
+        v => v,
+    }
+}
+
+async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
+    let mut session: Option<Session> = None;
+    let mut session_id: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut pending: HashMap<String, PermissionRequest> = HashMap::new();
+    let mut busy = false;
+
+    loop {
+        tokio::select! {
+            cmd = rx.recv() => {
+                let Some(cmd) = cmd else { break };
+                if session.is_none() {
+                    let mut cfg = SessionConfig::new(&root);
+                    cfg.resume = session_id.clone();
+                    cfg.model = model.clone();
+                    cfg.append_system_prompt = Some(DECISION_PROMPT.into());
+                    status(&app, "starting");
+                    match Session::spawn(&cfg).await {
+                        Ok(s) => { session = Some(s); status(&app, "ready"); }
+                        Err(e) => { let _ = app.emit("agent", json!({"kind": "error", "data": e.to_string()})); continue; }
+                    }
+                }
+                let s = session.as_mut().unwrap();
+                let r = match cmd {
+                    Cmd::Warm => Ok(()),
+                    Cmd::Send(text) => { busy = true; status(&app, "working"); s.send(&text).await }
+                    Cmd::Decide(id, d) => match pending.remove(&id) {
+                        Some(req) => s.decide(&req, d).await,
+                        None => Ok(()),
+                    },
+                    Cmd::Control(id, req) => {
+                        if req.get("subtype").and_then(Value::as_str) == Some("set_model") {
+                            model = req.get("model").and_then(Value::as_str).map(str::to_owned);
+                        }
+                        s.control(&id, req).await
+                    }
+                };
+                if let Err(e) = r {
+                    let _ = app.emit("agent", json!({"kind": "error", "data": e.to_string()}));
+                    session = None;
+                }
+            }
+            ev = async { session.as_mut().unwrap().next_event().await }, if session.is_some() => {
+                match ev {
+                    Some(Event::Other(_)) => {}
+                    Some(ev) => {
+                        match &ev {
+                            Event::Init { session_id: id, .. } => session_id = Some(id.clone()),
+                            Event::Permission(req) => { pending.insert(req.request_id.clone(), req.clone()); }
+                            Event::Result { .. } => { busy = false; status(&app, "ready"); }
+                            _ => {}
+                        }
+                        let _ = app.emit("agent", trim(serde_json::to_value(&ev).unwrap_or_default()));
+                    }
+                    None => { session = None; busy = false; pending.clear(); status(&app, "sleeping"); }
+                }
+            }
+            _ = tokio::time::sleep(IDLE), if session.is_some() && !busy => {
+                if let Some(s) = session.take() { s.shutdown().await; }
+                status(&app, "sleeping");
+            }
+        }
+    }
+    if let Some(s) = session {
+        s.shutdown().await;
+    }
+}
+
+#[tauri::command]
+async fn agent_send(app: AppHandle, state: State<'_, AppState>, text: String) -> Res<()> {
+    let r = root(&state)?;
+    ensure_agent(&app, &state, &r).send(Cmd::Send(text)).await.map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    request_id: String,
+    allow: bool,
+    updated_input: Option<Value>,
+    message: Option<String>,
+}
+
+#[tauri::command]
+async fn agent_decide(app: AppHandle, state: State<'_, AppState>, decision: Decision) -> Res<()> {
+    let r = root(&state)?;
+    let d = match (decision.allow, decision.updated_input) {
+        (true, Some(input)) => PermissionDecision::AllowWith(input),
+        (true, None) => PermissionDecision::Allow,
+        (false, _) => PermissionDecision::Deny { message: decision.message.unwrap_or_else(|| "Negado pelo usuário".into()) },
+    };
+    ensure_agent(&app, &state, &r).send(Cmd::Decide(decision.request_id, d)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn agent_control(app: AppHandle, state: State<'_, AppState>, request_id: String, request: Value) -> Res<()> {
+    let r = root(&state)?;
+    ensure_agent(&app, &state, &r).send(Cmd::Control(request_id, request)).await.map_err(|e| e.to_string())
+}
+
+// ---------- git ----------
+
+fn run(root: &Path, program: &str, args: &[&str]) -> Res<String> {
+    let out = std::process::Command::new(program).current_dir(root).args(args).output().map_err(|e| e.to_string())?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_owned();
+    if out.status.success() { Ok(text) } else { Err(text) }
+}
+
+#[tauri::command]
+async fn git_commit(state: State<'_, AppState>, message: String) -> Res<String> {
+    let r = root(&state)?;
+    if message.trim().is_empty() {
+        return Err("Mensagem de commit vazia".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        run(&r, "git", &["add", "-A"])?;
+        run(&r, "git", &["commit", "-m", message.trim()])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_push(state: State<'_, AppState>) -> Res<String> {
+    let r = root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let has_upstream = run(&r, "git", &["rev-parse", "--abbrev-ref", "@{u}"]).is_ok();
+        if has_upstream { run(&r, "git", &["push"]) } else { run(&r, "git", &["push", "-u", "origin", "HEAD"]) }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------- servidor local e deploy ----------
+
+#[tauri::command]
+async fn task_start(app: AppHandle, state: State<'_, AppState>, kind: String) -> Res<String> {
+    let r = root(&state)?;
+    let cmd = match kind.as_str() {
+        "dev" => tasks::dev(&r),
+        "deploy" => tasks::deploy(&r),
+        _ => None,
+    }
+    .ok_or("Nenhum comando detectado para este projeto")?;
+    if state.tasks.lock().unwrap().contains_key(&kind) {
+        return Err("Já está rodando".into());
+    }
+
+    let mut child = tokio::process::Command::new(&cmd.program)
+        .args(&cmd.args)
+        .current_dir(&r)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", cmd.program))?;
+    let pid = child.id().unwrap_or_default();
+    state.tasks.lock().unwrap().insert(kind.clone(), pid);
+
+    for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), child.stderr.take().map(|s| Box::new(s) as _)].into_iter().flatten() {
+        let (app, kind) = (app.clone(), kind.clone());
+        tauri::async_runtime::spawn(async move {
+            let mut lines = BufReader::new(stream).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let url = ["http://localhost", "http://127.0.0.1", "https://"]
+                    .iter()
+                    .find_map(|p| line.find(p).map(|i| line[i..].split_whitespace().next().unwrap_or("").trim_end_matches(['/', ',', ')']).to_owned()));
+                let _ = app.emit("task", json!({"kind": kind, "line": line, "url": url}));
+            }
+        });
+    }
+    tauri::async_runtime::spawn(async move {
+        let code = child.wait().await.ok().and_then(|s| s.code());
+        app.state::<AppState>().tasks.lock().unwrap().remove(&kind);
+        let _ = app.emit("task", json!({"kind": kind, "exit": code}));
+    });
+    Ok(cmd.label)
+}
+
+#[tauri::command]
+fn task_stop(state: State<'_, AppState>, kind: String) -> Res<()> {
+    let pid = state.tasks.lock().unwrap().get(&kind).copied().ok_or("Não está rodando")?;
+    std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Abre um link http(s) no navegador padrão (ex.: o servidor local).
+#[tauri::command]
+fn open_url(url: String) -> Res<()> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("Só links http(s)".into());
+    }
+    std::process::Command::new("open").arg(url).status().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Apps abertos pelo Finder não herdam o PATH do shell (npx, cargo, claude somem).
+fn inherit_shell_path() {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    if let Ok(out) = std::process::Command::new(shell).args(["-l", "-c", "printf %s \"$PATH\""]).output() {
+        let path = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !path.is_empty() {
+            std::env::set_var("PATH", path);
+        }
+    }
+}
+
+fn main() {
+    inherit_shell_path();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::default())
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(w) = app.get_webview_window("main") {
+                use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial};
+                let _ = apply_vibrancy(&w, NSVisualEffectMaterial::Sidebar, None, None);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            open_project, refresh_tree, arch_sync, arch_load, arch_patch, read_file,
+            agent_send, agent_decide, agent_control,
+            git_commit, git_push, task_start, task_stop, open_url
+        ])
+        .run(tauri::generate_context!())
+        .expect("falha ao iniciar o Senhor Sapo Code");
+}

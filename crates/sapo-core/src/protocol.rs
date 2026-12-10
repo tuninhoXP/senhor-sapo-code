@@ -4,15 +4,18 @@
 //! parser é tolerante: o que não for reconhecido vira [`Event::Other`] com o
 //! JSON cru, em vez de derrubar a sessão. Verificado com claude 2.1.322.
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 /// Evento vindo do `claude`, já classificado para a UI.
-#[derive(Debug, Clone, PartialEq)]
+/// Serializa como `{"kind": "...", "data": ...}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Event {
     /// Início da sessão: id e modelo.
     Init { session_id: String, model: Option<String> },
     /// Texto do assistente.
-    Text(String),
+    Text { text: String },
     /// O assistente chamou uma ferramenta (Read, Edit, Bash...).
     ToolUse { id: String, name: String, input: Value },
     /// Resultado de uma ferramenta.
@@ -21,14 +24,15 @@ pub enum Event {
     Permission(PermissionRequest),
     /// Fim do turno.
     Result { session_id: String, is_error: bool, cost_usd: Option<f64> },
-    /// Resposta ao handshake `initialize` (lista de slash commands etc.).
-    Initialized(Value),
+    /// Resposta a um `control_request` nosso. A do `initialize` traz os slash
+    /// commands, os modelos disponíveis e a conta.
+    ControlResponse { request_id: String, response: Value },
     /// Qualquer outro evento, preservado para depuração.
     Other(Value),
 }
 
 /// Pedido de permissão (`control_request` / `can_use_tool`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PermissionRequest {
     pub request_id: String,
     pub tool_name: String,
@@ -39,6 +43,9 @@ pub struct PermissionRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PermissionDecision {
     Allow,
+    /// Permite com a entrada alterada. Usado para responder o `AskUserQuestion`
+    /// (a entrada original + `answers`).
+    AllowWith(Value),
     Deny { message: String },
 }
 
@@ -63,7 +70,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
             blocks
                 .iter()
                 .filter_map(|b| match b.get("type").and_then(Value::as_str) {
-                    Some("text") => Some(Event::Text(s(b, "text"))),
+                    Some("text") => Some(Event::Text { text: s(b, "text") }),
                     Some("tool_use") => Some(Event::ToolUse {
                         id: s(b, "id"),
                         name: s(b, "name"),
@@ -85,7 +92,10 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                 input: v.pointer("/request/input").cloned().unwrap_or(Value::Null),
             })]
         }
-        Some("control_response") => vec![Event::Initialized(v.pointer("/response/response").cloned().unwrap_or(Value::Null))],
+        Some("control_response") => vec![Event::ControlResponse {
+            request_id: v.pointer("/response/request_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            response: v.pointer("/response/response").cloned().unwrap_or(Value::Null),
+        }],
         Some("result") => vec![Event::Result {
             session_id: s(&v, "session_id"),
             is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
@@ -105,10 +115,16 @@ pub fn initialize_request(request_id: &str) -> Value {
     json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "initialize"}})
 }
 
+/// Pedido de controle genérico, ex.: `{"subtype": "set_model", "model": "opus"}`.
+pub fn control_request(request_id: &str, request: Value) -> Value {
+    json!({"type": "control_request", "request_id": request_id, "request": request})
+}
+
 /// Resposta a um pedido de permissão.
 pub fn permission_response(req: &PermissionRequest, decision: &PermissionDecision) -> Value {
     let inner = match decision {
         PermissionDecision::Allow => json!({"behavior": "allow", "updatedInput": req.input}),
+        PermissionDecision::AllowWith(input) => json!({"behavior": "allow", "updatedInput": input}),
         PermissionDecision::Deny { message } => json!({"behavior": "deny", "message": message}),
     };
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": req.request_id, "response": inner}})

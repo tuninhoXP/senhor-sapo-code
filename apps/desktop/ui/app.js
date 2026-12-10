@@ -1,0 +1,881 @@
+// Senhor Sapo Code — UI. JS puro, sem framework.
+// Tudo que aparece vem de eventos reais: do claude (`agent`), do disco (`fs`) e dos processos (`task`).
+
+const T = window.__TAURI__;
+if (T) document.documentElement.classList.add('tauri');
+const invoke = (cmd, args) => T ? T.core.invoke(cmd, args) : Promise.reject(new Error('Abra pelo app Senhor Sapo Code'));
+const listen = (ev, fn) => T && T.event.listen(ev, e => fn(e.payload));
+
+const $ = s => document.querySelector(s);
+const h = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+
+const S = {
+  root: null, tree: [], git: null, stack: [], dev: null, deploy: null,
+  view: 'idle', manual: false,
+  agent: 'sleeping', models: [], model: null, commands: [],
+  tools: new Map(),          // tool_use_id -> {name, input, kind, ref}
+  files: new Map(),          // caminho relativo -> {op, at}
+  todos: [],
+  decisions: [], history: [],
+  arch: null, msgs: [], tasks: {}, turn: null,
+};
+let COLORS = {};
+fetch('icons/colors.json').then(r => r.json()).then(c => { COLORS = c; render('idle'); }).catch(() => {});
+
+// ---------- render em lote (1x por frame) ----------
+const dirty = new Set();
+let raf = 0;
+function render(...parts) {
+  parts.forEach(p => dirty.add(p));
+  if (!raf) raf = requestAnimationFrame(() => {
+    raf = 0;
+    const d = [...dirty]; dirty.clear();
+    for (const p of d) R[p]?.();
+  });
+}
+
+// ---------- caminhos ----------
+const MODULE_ROOTS = ['src', 'crates', 'apps', 'packages', 'app', 'lib', 'libs', 'services'];
+function rel(p) {
+  if (!p || !S.root) return p || '';
+  return p.startsWith(S.root + '/') ? p.slice(S.root.length + 1) : p;
+}
+function moduleOf(path) {
+  const parts = path.split('/');
+  if (parts.length <= 1) return '(raiz)';
+  if (parts.length === 2) return parts[0];
+  return MODULE_ROOTS.includes(parts[0]) ? parts[0] + '/' + parts[1] : parts[0];
+}
+
+// ---------- estados (Idle / Building / Architecture / Decision) ----------
+const VIEWS = ['idle', 'building', 'architecture', 'decision'];
+function go(view, manual = true) {
+  if (view === S.view) return;
+  S.view = view; if (manual) S.manual = true;
+  const swap = () => { document.body.dataset.view = view; render('seg', view); };
+  document.startViewTransition && !reduced.matches ? document.startViewTransition(swap) : swap();
+  if (view === 'architecture') { archSync(); render('arch'); }
+  if (view === 'building') render('building');
+}
+$('#seg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (v) go(v); });
+addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && /^[1-4]$/.test(e.key)) { e.preventDefault(); go(VIEWS[+e.key - 1]); }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(''); }
+  if (e.key === 'Escape') closeOverlays();
+});
+
+const R = {};
+R.seg = () => {
+  document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.v === S.view));
+  const on = $(`#seg button[data-v="${S.view}"]`), pill = $('#segpill');
+  pill.style.left = on.offsetLeft + 'px'; pill.style.width = on.offsetWidth + 'px';
+  $('#dbadge').classList.toggle('on', S.decisions.length > 0);
+};
+
+// ---------- projeto ----------
+async function openProject(path) {
+  if (!path) {
+    if (!T) return toast('Abra pelo app Senhor Sapo Code');
+    path = await T.dialog.open({ directory: true, title: 'Abrir projeto' });
+    if (!path) return;
+  }
+  try {
+    const p = await invoke('open_project', { path });
+    Object.assign(S, { root: p.root, tree: p.tree, git: p.git, stack: p.stack, dev: p.dev, deploy: p.deploy, arch: null,
+      files: new Map(), turn: newTurn(), todos: [], decisions: [], msgs: [] });
+    Gb.fitted = Ga.fitted = false;
+    store.set('last-project', p.root);
+    $('#pname').textContent = p.name;
+    render('tree', 'git', 'idle', 'building', 'decision', 'seg', 'transcript');
+    archSync();
+  } catch (e) { toast(String(e)); }
+}
+$('#open').onclick = () => openProject();
+
+// ---------- árvore + git ----------
+const ICON = {
+  caret: '<svg class="caret" viewBox="0 0 20 20"><path d="M8 5l5 5-5 5"/></svg>',
+  folder: '<svg class="fi" viewBox="0 0 20 20"><path d="M2.5 6a2 2 0 0 1 2-2h3.2l1.6 1.8h6.2a2 2 0 0 1 2 2V14a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z"/></svg>',
+  file: '<svg class="fi" viewBox="0 0 20 20"><path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M11.5 2.5V6H15"/></svg>',
+};
+const openDirs = new Set(JSON.parse(store.get('open-dirs') || '[]'));
+let childrenOf = new Map(); // dir -> [entries]
+const rowEls = new Map();   // path -> .row
+
+R.tree = () => {
+  childrenOf = new Map([['', []]]);
+  for (const e of S.tree) {
+    const parent = e.path.includes('/') ? e.path.slice(0, e.path.lastIndexOf('/')) : '';
+    if (!childrenOf.has(parent)) childrenOf.set(parent, []);
+    childrenOf.get(parent).push(e);
+  }
+  for (const list of childrenOf.values()) list.sort((a, b) => (b.dir - a.dir) || a.path.localeCompare(b.path));
+  rowEls.clear();
+  const root = $('#tree'); root.replaceChildren(buildList(''));
+  render('git');
+};
+// Só renderiza os filhos de pastas abertas: árvores enormes continuam leves.
+function buildList(dir) {
+  const ul = h('ul');
+  for (const e of childrenOf.get(dir) || []) {
+    const li = h('li'); const name = e.path.slice(e.path.lastIndexOf('/') + 1);
+    const row = h('button', 'row press', (e.dir ? ICON.caret + ICON.folder : '<span class="sp"></span>' + ICON.file) + `<span class="name">${esc(name)}</span><span class="stat"></span>`);
+    row.dataset.path = e.path; rowEls.set(e.path, row); li.append(row);
+    if (e.dir) {
+      if (openDirs.has(e.path)) { li.classList.add('open'); li.append(buildList(e.path)); }
+      row.onclick = () => {
+        if (li.classList.toggle('open')) { openDirs.add(e.path); li.append(buildList(e.path)); render('git'); }
+        else { openDirs.delete(e.path); li.querySelector('ul')?.remove(); }
+        store.set('open-dirs', JSON.stringify([...openDirs]));
+      };
+    } else row.onclick = () => focusFile(e.path);
+    ul.append(li);
+  }
+  return ul;
+}
+R.git = () => {
+  const files = S.git?.files || {};
+  const dirStat = new Map();
+  for (const [p, f] of Object.entries(files)) {
+    let d = p; while (d.includes('/')) { d = d.slice(0, d.lastIndexOf('/')); const s = dirStat.get(d) || { a: 0, d: 0 }; s.a += f.added; s.d += f.deleted; dirStat.set(d, s); }
+  }
+  for (const [p, row] of rowEls) {
+    const f = files[p], ds = dirStat.get(p), stat = row.querySelector('.stat');
+    row.className = 'row press' + (f ? ' git-' + ({ '?': 'untracked', A: 'untracked', D: 'deleted' }[f.status] || 'modified') : ds ? ' git-dir' : '') + (S.files.has(p) && S.files.get(p).op !== 'read' ? ' agent' : '');
+    const s = f || (ds && { added: ds.a, deleted: ds.d });
+    stat.innerHTML = s ? (s.added ? `<span class="a">+${s.added}</span>` : '') + (s.deleted ? `<span class="d">−${s.deleted}</span>` : '') : '';
+  }
+  const n = Object.keys(files).length;
+  $('#n-changes').textContent = n || '';
+  $('#n-ahead').textContent = S.git?.ahead || '';
+  $('#branch').textContent = S.git?.branch || '';
+  $('#a-commit').disabled = !n; $('#a-push').disabled = !S.git?.branch;
+  $('#a-dev').disabled = !S.dev; $('#a-deploy').disabled = !S.deploy;
+  $('#a-dev').title = S.dev ? `Servidor local: ${S.dev.label}` : 'Nenhum servidor detectado';
+  $('#a-deploy').title = S.deploy ? `Deploy: ${S.deploy.label}` : 'Nenhum deploy detectado';
+};
+function focusFile(path) {
+  const b = blockOfFile(path); if (!b) return;
+  if (S.view !== 'architecture' && S.view !== 'building') go('architecture');
+  (S.view === 'building' ? Gb : Ga).select(b.id);
+}
+
+listen('fs', ({ paths, git }) => {
+  S.git = git; render('git');
+  const known = new Set(S.tree.map(e => e.path));
+  if (paths.some(p => p.path.startsWith('.sapo/'))) archLoad();
+  const structural = paths.some(p => !p.path.startsWith('.sapo/') && (!p.exists || (p.path && !known.has(p.path)) || p.path === ''));
+  if (structural) { refreshTree(); archSyncSoon(); }
+});
+let treeTimer = 0;
+function refreshTree() { clearTimeout(treeTimer); treeTimer = setTimeout(async () => { S.tree = await invoke('refresh_tree'); render('tree'); }, 250); }
+
+// ---------- Idle: mascote + stack real em órbita ----------
+const iconUrl = slug => `icons/${slug}.svg`;
+function orb(t) {
+  const el = h('div', 'orb glass', `<span class="ico"></span>`);
+  el.style.setProperty('--m', `url(${iconUrl(t.icon)})`);
+  el.style.setProperty('--c', COLORS[t.icon] || 'var(--accent)');
+  el.onmouseenter = e => tipShow(e, `${esc(t.name)}<small>${esc(t.source)} · ${t.kind === 'infra' ? 'infra' : 'stack'}</small>`);
+  el.onmousemove = tipMove; el.onmouseleave = tipHide;
+  el.onclick = () => { const f = t.source; if (S.tree.some(e => e.path === f)) focusFile(f); };
+  return el;
+}
+let orbs = [], angle = 0, orbitHover = false;
+R.idle = () => {
+  const o = $('#orbit'); o.replaceChildren(); orbs = [];
+  S.stack.forEach(t => { const el = orb(t); el.dataset.icon = t.icon; o.append(el); orbs.push(el); });
+  $('#idle-hint').textContent = !S.root ? 'Abra um projeto para começar.' : S.stack.length ? '' : 'Nenhuma tecnologia detectada nos manifestos deste projeto.';
+  litOrbs();
+};
+$('#orbit').addEventListener('mouseover', () => orbitHover = true);
+$('#orbit').addEventListener('mouseout', () => orbitHover = false);
+// Só anima quando a vista Idle está visível e a janela está em foco.
+function tick() {
+  if (S.view === 'idle' && !document.hidden && orbs.length) {
+    if (!orbitHover && !reduced.matches) angle += S.agent === 'working' ? .004 : .0012;
+    const n = orbs.length, rx = 205, ry = 150;
+    for (let i = 0; i < n; i++) {
+      const a = angle + (i / n) * Math.PI * 2, y = Math.sin(a);
+      orbs[i].style.transform = `translate(${Math.cos(a) * rx}px, ${y * ry}px) scale(${.86 + .14 * (y + 1) / 2})`;
+      orbs[i].style.zIndex = y > 0 ? 3 : 1;
+    }
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+const mascot = $('#mascot');
+addEventListener('mousemove', e => {
+  if (reduced.matches || S.view !== 'idle') return;
+  const r = mascot.getBoundingClientRect();
+  const dx = (e.clientX - (r.left + r.width / 2)) / innerWidth, dy = (e.clientY - (r.top + r.height / 2)) / innerHeight;
+  mascot.style.transform = `perspective(600px) rotateY(${dx * 14}deg) rotateX(${-dy * 10}deg) translate(${dx * 10}px, ${dy * 6}px)`;
+}, { passive: true });
+function cheer() { const m = $('#mascot-img'); m.classList.remove('cheer'); void m.offsetWidth; m.classList.add('cheer'); setTimeout(() => m.classList.remove('cheer'), 1000); }
+// Ícone da stack acende quando o agente mexe no manifesto dela.
+function litOrbs() {
+  const recent = [...S.files].filter(([, f]) => Date.now() - f.at < 15000 && f.op !== 'read').map(([p]) => p);
+  for (const el of orbs) {
+    const t = S.stack.find(t => t.icon === el.dataset.icon);
+    el.classList.toggle('lit', !!t && recent.includes(t.source));
+  }
+}
+
+// ---------- mascote personalizável ----------
+const savedMascot = store.get('mascot');
+if (savedMascot) document.querySelectorAll('#mascot-img').forEach(i => i.src = savedMascot);
+$('#customize').onclick = () => $('#mascot-file').click();
+$('#mascot-file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  if (f.size > 1.5e6) return toast('Imagem grande demais (máx. 1,5 MB)');
+  const r = new FileReader();
+  r.onload = () => { $('#mascot-img').src = r.result; store.set('mascot', r.result); toast('Mascote atualizado'); };
+  r.readAsDataURL(f);
+};
+
+// ---------- agente ----------
+const AGENT_LABEL = { sleeping: 'dormindo', starting: 'acordando…', ready: 'pronto', working: 'trabalhando' };
+function setAgent(s) {
+  S.agent = s; document.body.dataset.agent = s;
+  $('#astate span').textContent = AGENT_LABEL[s] || s;
+  $('#send').innerHTML = s === 'working'
+    ? '<svg viewBox="0 0 20 20"><rect x="6" y="6" width="8" height="8" rx="1.5"/></svg>'
+    : '<svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg>';
+}
+// ---------- turno atual (recorte do Building) ----------
+const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|rs|py)$/;
+function newTurn() { return { files: new Map(), steps: [], deps: [], tests: [], blocks: new Set(), added: new Set() }; }
+S.turn = newTurn();
+const stepOfTool = new Map();
+
+function blockOfFile(path) {
+  const bs = S.arch?.blocks || [];
+  return bs.find(b => b.files.includes(path)) || bs.find(b => b.id === moduleOf(path)) || null;
+}
+const blockIdOf = path => blockOfFile(path)?.id || moduleOf(path);
+const blockName = id => S.arch?.blocks.find(b => b.id === id)?.name || (id === '(raiz)' ? 'raiz do projeto' : id);
+// Mesmas regras do core (arch::kind_of), para blocos que ainda não foram sincronizados.
+function kindOf(id) {
+  const l = id.split('/').pop().toLowerCase(), has = ws => ws.some(w => l === w || l.startsWith(w) || l.endsWith(w));
+  return has(['auth', 'login', 'session', 'identity', 'oauth']) ? 'auth' : has(['api', 'routes', 'router', 'handlers', 'controllers', 'endpoints', 'graphql', 'rpc']) ? 'api'
+    : has(['db', 'database', 'models', 'schema', 'migrations', 'prisma', 'drizzle', 'repo', 'store']) ? 'database' : has(['queue', 'jobs', 'workers', 'worker', 'events']) ? 'queue'
+    : has(['storage', 'uploads', 'files', 'assets', 'media']) ? 'storage' : has(['components', 'pages', 'views', 'ui', 'web', 'frontend', 'client', 'app', 'hooks']) ? 'frontend'
+    : has(['server', 'backend', 'core', 'services', 'service', 'domain']) ? 'backend' : 'module';
+}
+
+listen('agent', ev => {
+  const { kind, data } = ev;
+  if (kind === 'status') { setAgent(data); return render('building'); }
+  if (kind === 'error') return toast(data);
+  if (kind === 'init') { S.modelId = data.model; return render('model'); }
+  if (kind === 'control_response') {
+    if (data.request_id === 'sapo-init') {
+      S.commands = (data.response?.commands || []).map(c => ({ name: c.name, desc: c.description || '', hint: c.argumentHint || '' }));
+      S.models = data.response?.models || [];
+    }
+    if (data.response?.model) S.modelId = data.response.model;
+    return render('model');
+  }
+  if (kind === 'text') { S.msgs.push({ who: 'bot', text: data.text }); return render('transcript'); }
+  if (kind === 'tool_use') return onToolUse(data);
+  if (kind === 'tool_result') return onToolResult(data);
+  if (kind === 'permission') return onPermission(data);
+  if (kind === 'result') return endTurn(data);
+});
+
+function step(key, label, toolId) {
+  const steps = S.turn.steps, last = steps.at(-1);
+  let st;
+  if (last && last.key === key) { st = last; st.n++; }
+  else {
+    if (last && last.status === 'running') last.status = last.failed ? 'failed' : 'done';
+    st = { key, label, n: 1, status: 'running', failed: false };
+    steps.push(st);
+  }
+  if (toolId) stepOfTool.set(toolId, st);
+}
+
+const INSTALL = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add)\b|\bcargo\s+add\b|\b(?:pip|pip3|uv\s+pip)\s+install\b|\buv\s+add\b|\bpoetry\s+add\b|\bgo\s+get\b/;
+const TEST = /\b(?:vitest|jest|pytest|playwright|mocha)\b|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b|\bcargo\s+(?:test|nextest)\b|\bgo\s+test\b/;
+function depNames(cmd) {
+  const m = cmd.match(INSTALL); if (!m) return [];
+  return cmd.slice(m.index + m[0].length).split(/&&|;|\|/)[0].trim().split(/\s+/).filter(t => /^@?[a-z0-9][\w.\/-]*(@[\w.^~-]+)?$/i.test(t)).map(t => t.replace(/(.)@[\^~]?[\d.].*$/, '$1'));
+}
+
+function onToolUse({ id, name, input }) {
+  const t = { name, input, kind: 'other' };
+  const path = rel(input.file_path || input.notebook_path || '');
+  if (path) {
+    const existed = S.tree.some(e => e.path === path) || S.files.has(path);
+    const op = name === 'Write' && !existed ? 'create' : ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(name) ? 'edit' : 'read';
+    const prev = S.files.get(path);
+    if (!(prev && prev.op !== 'read' && op === 'read')) S.files.set(path, { op, at: Date.now(), live: op !== 'read' });
+    t.kind = 'file'; t.ref = path;
+    if (op === 'read') step('analyze', 'Analisando estrutura existente', id);
+    else if (!CODE.test(path)) step('file:' + path, 'Alterando ' + path.slice(path.lastIndexOf('/') + 1), id);
+    else {
+      const b = blockIdOf(path);
+      S.turn.blocks.add(b); S.turn.files.set(path, op);
+      const known = S.arch?.blocks.some(x => x.id === b);
+      step((op === 'create' && !known ? 'new:' : 'edit:') + b, (op === 'create' && !known ? 'Criando ' : 'Alterando ') + blockName(b), id);
+      if (op === 'create') archSyncSoon(1800);
+    }
+  } else if (name === 'Bash') {
+    const cmd = input.command || '';
+    if (INSTALL.test(cmd)) { t.kind = 'dep'; t.ref = depNames(cmd).map(n => { let d = S.turn.deps.find(x => x.name === n); if (!d) S.turn.deps.push(d = { name: n }); d.status = 'run'; return d; }); step('deps', 'Instalando dependências', id); }
+    else if (TEST.test(cmd)) { t.kind = 'test'; t.ref = { cmd, status: 'run', note: '' }; S.turn.tests.push(t.ref); step('test', 'Executando testes', id); }
+    else { const w = cmd.trim().split(/\s+/)[0] || 'comando'; step('cmd:' + w, 'Executando ' + w, id); }
+  } else if (['Grep', 'Glob', 'LS'].includes(name)) step('analyze', 'Analisando estrutura existente', id);
+  else if (['WebSearch', 'WebFetch'].includes(name)) step('research', 'Pesquisando referências', id);
+  else if (['Task', 'Agent'].includes(name)) step('agent', 'Delegando para um subagente', id);
+  else if (name === 'AskUserQuestion') step('decision', 'Aguardando sua decisão', id);
+  else if (name === 'TodoWrite') S.todos = (input.todos || []).map(x => ({ content: x.content, status: x.status, active: x.activeForm }));
+  S.tools.set(id, t);
+  S.msgs.push({ who: 'tool', text: name + (path ? ' ' + path : input.command ? ' ' + input.command : '') });
+  if (!S.manual && S.view === 'idle' && name !== 'AskUserQuestion') go('building', false);
+  render('building', 'git', 'transcript', 'arch'); litOrbs();
+}
+
+function onToolResult({ tool_use_id, content, is_error }) {
+  const t = S.tools.get(tool_use_id); if (!t) return;
+  const st = stepOfTool.get(tool_use_id);
+  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map(c => c.text || '').join('\n') : '';
+  if (t.kind === 'file') { const f = S.files.get(t.ref); if (f) f.live = false; }
+  if (t.kind === 'dep') t.ref.forEach(d => d.status = is_error ? 'fail' : 'ok');
+  if (t.kind === 'test') {
+    t.ref.status = is_error ? 'fail' : 'ok';
+    const pass = text.match(/(\d+)\s+(?:passed|passing|passaram)/i), fail = text.match(/(\d+)\s+(?:failed|failing)/i);
+    t.ref.note = [pass && `${pass[1]} ok`, fail && `${fail[1]} falharam`].filter(Boolean).join(' · ');
+  }
+  if (is_error && st && /^(test|deps|cmd:)/.test(st.key)) st.failed = true;
+  render('building', 'arch');
+}
+
+function endTurn() {
+  setAgent('ready');
+  const last = S.turn.steps.at(-1); if (last && last.status === 'running') last.status = last.failed ? 'failed' : 'done';
+  S.todos.forEach(t => t.status === 'in_progress' && (t.status = 'completed'));
+  for (const f of S.files.values()) f.live = false;
+  // Registra no histórico de cada bloco o que mudou neste turno.
+  const byBlock = new Map();
+  for (const [p, op] of S.turn.files) { const b = blockIdOf(p); if (!byBlock.has(b)) byBlock.set(b, []); byBlock.get(b).push((op === 'create' ? '+' : '~') + p.slice(p.lastIndexOf('/') + 1)); }
+  const decisions = S.turn.decisionNotes || [];
+  // Sincroniza primeiro: blocos novos só existem na arquitetura depois disso.
+  archSync().then(() => {
+    const ids = new Set(S.arch?.blocks.map(b => b.id));
+    const patches = [...byBlock].filter(([id]) => ids.has(id)).map(([id, fs]) => ({ id, note: `Alterado pelo agente: ${fs.slice(0, 6).join(', ')}${fs.length > 6 ? '…' : ''}` }));
+    for (const d of decisions) for (const id of S.turn.blocks) if (ids.has(id)) patches.push({ id, decision: d });
+    if (patches.length) invoke('arch_patch', { patches }).then(a => { S.arch = a; render('arch'); }).catch(() => {});
+  });
+  cheer(); render('building', 'transcript');
+}
+
+// ---------- arquitetura persistente ----------
+let syncTimer = 0, syncing = false;
+async function archSync() {
+  if (!S.root || syncing) return; syncing = true;
+  try {
+    const { arch, report } = await invoke('arch_sync');
+    S.arch = arch;
+    report.added.forEach(id => S.turn.added.add(id));
+    render('arch', 'building');
+  } catch (e) { toast(String(e)); }
+  syncing = false;
+}
+function archSyncSoon(ms = 2000) { clearTimeout(syncTimer); syncTimer = setTimeout(archSync, ms); }
+async function archLoad() { try { const a = await invoke('arch_load'); if (a) { S.arch = a; render('arch', 'building'); } } catch {} }
+
+// ---------- renderizador de grafo compartilhado ----------
+const BW = 200, BH = 58;
+const KIND = { frontend: 'frontend', backend: 'backend', api: 'API', auth: 'autenticação', database: 'dados', queue: 'fila', storage: 'armazenamento', module: 'módulo', external: 'serviço externo', infra: 'infra' };
+const STATUS = { planned: 'planejado', proposed: 'proposto', implemented: 'implementado', missing: 'ausente' };
+const PATHS = new Map(); // slug -> d (ícones inline para poder colorir no hover)
+async function iconPath(slug) {
+  if (PATHS.has(slug)) return PATHS.get(slug);
+  const p = fetch(`icons/${slug}.svg`).then(r => r.ok ? r.text() : '').then(t => (t.match(/ d="([^"]+)"/) || [])[1] || '').catch(() => '');
+  PATHS.set(slug, p); const d = await p; PATHS.set(slug, d); return d;
+}
+const svgNS = 'http://www.w3.org/2000/svg';
+const sv = (tag, attrs = {}) => { const e = document.createElementNS(svgNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+
+class GraphView {
+  constructor(svg, { editable }) {
+    this.svg = svg; this.editable = editable; this.fitted = false; this.v = { x: 0, y: 0, k: 1 };
+    this.vp = sv('g'); this.lanes = sv('g'); this.eg = sv('g'); this.bg = sv('g');
+    this.vp.append(this.lanes, this.eg, this.bg); svg.append(this.vp);
+    this.nodes = new Map(); this.edges = new Map(); this.pos = new Map(); this.sel = null;
+    this.onSelect = () => {}; this.onMove = () => {};
+    let drag = null;
+    svg.addEventListener('pointerdown', e => {
+      const g = e.target.closest('.b');
+      svg.setPointerCapture(e.pointerId);
+      drag = g ? { id: g.dataset.id, sx: e.clientX, sy: e.clientY, p: { ...this.pos.get(g.dataset.id) }, moved: false }
+               : { pan: true, sx: e.clientX - this.v.x, sy: e.clientY - this.v.y, moved: false };
+      if (drag.pan) svg.classList.add('panning');
+    });
+    svg.addEventListener('pointermove', e => {
+      if (!drag) return;
+      if (drag.pan) { this.v.x = e.clientX - drag.sx; this.v.y = e.clientY - drag.sy; drag.moved = true; return this.apply(); }
+      const dx = (e.clientX - drag.sx) / this.v.k, dy = (e.clientY - drag.sy) / this.v.k;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      if (!this.editable) return;
+      drag.moved = true;
+      const p = { x: Math.round((drag.p.x + dx) / 10) * 10, y: Math.round((drag.p.y + dy) / 10) * 10 };
+      this.pos.set(drag.id, p); this.nodes.get(drag.id).setAttribute('transform', `translate(${p.x} ${p.y})`); this.drawEdges(); hideCard();
+    });
+    svg.addEventListener('pointerup', () => {
+      if (!drag) return; svg.classList.remove('panning');
+      if (drag.id && drag.moved) this.onMove(drag.id, this.pos.get(drag.id));
+      else if (drag.id) this.select(drag.id);
+      else if (!drag.moved) { this.select(null); }
+      drag = null;
+    });
+    svg.addEventListener('wheel', e => {
+      e.preventDefault();
+      const r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+      const k = Math.min(2.5, Math.max(.2, this.v.k * Math.exp(-e.deltaY * .0015)));
+      this.v.x = mx - (mx - this.v.x) * k / this.v.k; this.v.y = my - (my - this.v.y) * k / this.v.k; this.v.k = k; this.apply(); hideCard();
+    }, { passive: false });
+  }
+  apply() { this.vp.setAttribute('transform', `translate(${this.v.x} ${this.v.y}) scale(${this.v.k})`); }
+  // Atualiza só o que mudou: blocos existentes não são recriados (nem reanimados).
+  set(blocks, links, cls = () => '') {
+    const seen = new Set();
+    for (const b of blocks) {
+      seen.add(b.id);
+      let g = this.nodes.get(b.id);
+      if (!g) { g = this.makeBlock(b); this.bg.append(g); this.nodes.set(b.id, g); }
+      if (!this.dragging) this.pos.set(b.id, { x: b.x, y: b.y });
+      const p = this.pos.get(b.id);
+      g.setAttribute('transform', `translate(${p.x} ${p.y})`); g.style.setProperty('--t', `translate(${p.x}px, ${p.y}px)`);
+      const key = b.name + '|' + b.kind + '|' + b.files.length + '|' + b.tech.join();
+      if (g.dataset.key !== key) this.fillBlock(g, b), g.dataset.key = key;
+      g.setAttribute('class', `b ${b.status} ${cls(b)}${g.classList.contains('enter') ? ' enter' : ''}${this.sel === b.id ? ' sel' : ''}`);
+      g.querySelector('.gitdot').setAttribute('r', b.files.some(f => S.git?.files?.[f]) ? 3.5 : 0);
+    }
+    for (const [id, g] of this.nodes) if (!seen.has(id)) { g.remove(); this.nodes.delete(id); this.pos.delete(id); }
+    this.links = links.filter(l => seen.has(l.from) && seen.has(l.to));
+    this.linkCls = cls;
+    this.drawEdges();
+    if (!this.fitted && blocks.length) this.fit();
+  }
+  makeBlock(b) {
+    const g = sv('g', { class: 'b enter' }); g.dataset.id = b.id;
+    setTimeout(() => g.classList.remove('enter'), 700);
+    g.append(sv('rect', { class: 'card', width: BW, height: BH, rx: 14 }));
+    g.append(sv('g', { class: 'logos' }));
+    g.append(sv('text', { class: 'name', x: 40, y: 22 }), sv('text', { class: 'sub', x: 40, y: 40 }));
+    g.append(sv('circle', { class: 'gitdot', cx: BW - 10, cy: 10, r: 0 }));
+    g.append(sv('path', { class: 'check', d: `M${BW - 24} ${BH - 18} l3 3 l6 -7` }));
+    return g;
+  }
+  fillBlock(g, b) {
+    const name = b.name.length > 22 ? '…' + b.name.slice(-21) : b.name;
+    g.querySelector('.name').textContent = name;
+    g.querySelector('.sub').textContent = `${KIND[b.kind] || b.kind}${b.files.length && !b.id.includes(':') ? ' · ' + b.files.length + ' arq.' : ''}`;
+    const logos = g.querySelector('.logos'); logos.replaceChildren();
+    b.tech.slice(0, 3).forEach(async (slug, i) => {
+      const d = await iconPath(slug); if (!d) return;
+      const s = i === 0 ? { x: 14, y: 13, w: 16 } : { x: BW - 14 - i * 16, y: BH - 22, w: 11 };
+      const icon = sv('svg', { x: s.x, y: s.y, width: s.w, height: s.w, viewBox: '0 0 24 24' });
+      const path = sv('path', { class: 'logo', d }); path.style.setProperty('--c', COLORS[slug] || 'var(--accent)');
+      icon.append(path); logos.append(icon);
+    });
+    if (!b.tech.length) logos.append(sv('circle', { cx: 22, cy: 21, r: 4, class: 'logo' }));
+  }
+  drawEdges() {
+    const seen = new Set();
+    for (const l of this.links || []) {
+      const k = l.from + '>' + l.to; seen.add(k);
+      const a = this.pos.get(l.from), b = this.pos.get(l.to); if (!a || !b) continue;
+      let d;
+      if (Math.abs(b.x - a.x) < BW * .75) {
+        // Mesma coluna: liga pela borda de baixo/cima.
+        const down = b.y > a.y, y1 = down ? a.y + BH : a.y, y2 = down ? b.y : b.y + BH, x1 = a.x + BW / 2, x2 = b.x + BW / 2, c = Math.max(24, Math.abs(y2 - y1) / 2) * (down ? 1 : -1);
+        d = `M${x1} ${y1} C${x1} ${y1 + c} ${x2} ${y2 - c} ${x2} ${y2}`;
+      } else {
+        const fwd = b.x > a.x;
+        const x1 = fwd ? a.x + BW : a.x, x2 = fwd ? b.x : b.x + BW, y1 = a.y + BH / 2, y2 = b.y + BH / 2;
+        const c = Math.max(40, Math.abs(x2 - x1) / 2) * (fwd ? 1 : -1);
+        d = `M${x1} ${y1} C${x1 + c} ${y1} ${x2 - c} ${y2} ${x2} ${y2}`;
+      }
+      let p = this.edges.get(k);
+      if (!p) { p = sv('path', { class: 'e new' }); this.eg.append(p); this.edges.set(k, p); setTimeout(() => p.classList.remove('new'), 1000); }
+      p.setAttribute('d', d);
+      p.setAttribute('stroke-width', Math.min(2.4, .8 + Math.log2(l.weight + 1) * .35));
+      p.setAttribute('class', `e ${l.status === 'proposed' ? 'proposed' : ''} ${this.linkCls?.(l) || ''}${p.classList.contains('new') ? ' new' : ''}`);
+    }
+    for (const [k, p] of this.edges) if (!seen.has(k)) { p.remove(); this.edges.delete(k); }
+  }
+  fit(ids) {
+    const ps = [...this.pos].filter(([id]) => !ids || ids.has(id)).map(([, p]) => p); if (!ps.length) return;
+    // Desconta a faixa do composer, que flutua sobre a parte de baixo do canvas.
+    const w = this.svg.clientWidth || 900, hh = (this.svg.clientHeight || 500) - (this.svg.id === 'g-arch' ? 150 : 20);
+    const x0 = Math.min(...ps.map(p => p.x)), x1 = Math.max(...ps.map(p => p.x)) + BW, y0 = Math.min(...ps.map(p => p.y)), y1 = Math.max(...ps.map(p => p.y)) + BH;
+    // Nunca menor que 0,8: texto legível vale mais que caber tudo (dá para arrastar).
+    const k = Math.max(.8, Math.min(1.1, (w - 120) / (x1 - x0 || 1), (hh - 80) / (y1 - y0 || 1)));
+    this.v = { k, x: w / 2 - (x0 + x1) / 2 * k, y: (this.svg.id === 'g-arch' ? 40 : 0) + hh / 2 - (y0 + y1) / 2 * k };
+    this.apply(); this.fitted = true;
+  }
+  select(id) {
+    this.sel = id;
+    for (const [bid, g] of this.nodes) g.classList.toggle('sel', bid === id);
+    const near = new Set(id ? [id] : []);
+    (this.links || []).forEach(l => { if (l.from === id) near.add(l.to); if (l.to === id) near.add(l.from); });
+    for (const [k, p] of this.edges) { const [f, t] = k.split('>'); p.classList.toggle('hot', !!id && (f === id || t === id)); }
+    this.onSelect(id, id && this.nodes.get(id));
+  }
+}
+
+const Ga = new GraphView($('#g-arch'), { editable: true });
+const Gb = new GraphView($('#g-build'), { editable: false });
+Ga.onMove = (id, p) => invoke('arch_patch', { patches: [{ id, x: p.x, y: p.y }] }).then(a => { S.arch = a; }).catch(e => toast(String(e)));
+Ga.onSelect = Gb.onSelect = (id, el) => id ? showCard(id, el) : hideCard();
+
+// Nível "Sistema": agrupa os blocos por tipo (um bloco por camada).
+let level = 'modules';
+$('#level').addEventListener('click', e => {
+  const l = e.target.closest('button')?.dataset.l; if (!l || l === level) return;
+  level = l; document.querySelectorAll('#level button').forEach(b => b.classList.toggle('on', b.dataset.l === l));
+  Ga.fitted = false; Ga.editable = l === 'modules'; hideCard(); render('arch');
+});
+function systemLevel(blocks, links) {
+  const order = ['frontend', 'auth', 'api', 'backend', 'module', 'queue', 'storage', 'database', 'external', 'infra'];
+  const groups = new Map();
+  for (const b of blocks) { const k = b.kind; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(b); }
+  const out = [...groups].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([k, bs], i) => ({
+    id: 'kind:' + k, name: (KIND[k] || k).replace(/^./, c => c.toUpperCase()), kind: k, status: bs.every(b => b.status === 'planned') ? 'planned' : 'implemented',
+    tech: [...new Set(bs.flatMap(b => b.tech))].slice(0, 3), files: bs.flatMap(b => b.files), x: (i % 4) * (BW + 120), y: Math.floor(i / 4) * (BH + 90),
+    members: bs.map(b => b.id), responsibility: '', history: [], decisions: [],
+  }));
+  const of = new Map(blocks.map(b => [b.id, 'kind:' + b.kind]));
+  const agg = new Map();
+  for (const l of links) { const f = of.get(l.from), t = of.get(l.to); if (!f || !t || f === t) continue; const k = f + '>' + t; agg.set(k, { from: f, to: t, weight: (agg.get(k)?.weight || 0) + l.weight, status: 'implemented' }); }
+  return [out, [...agg.values()]];
+}
+const liveBlocks = () => { const s = new Set(); for (const [p, f] of S.files) if (f.live || (S.agent === 'working' && S.turn.files.has(p) && Date.now() - f.at < 8000)) s.add(blockIdOf(p)); return s; };
+
+R.arch = () => {
+  const empty = !S.arch || !S.arch.blocks.length;
+  $('#arch-empty').textContent = !S.root ? 'Abra um projeto para ver a arquitetura.' : empty ? 'Nenhum arquivo de código (JS/TS, Rust, Python) encontrado ainda.' : '';
+  $('#g-arch').classList.toggle('hidden', empty); if (empty || S.view !== 'architecture') return;
+  let blocks = S.arch.blocks.filter(b => b.status !== 'ignored'), links = S.arch.links;
+  if (level === 'system') [blocks, links] = systemLevel(blocks, links);
+  const live = liveBlocks();
+  Ga.set(blocks, links, b => (b.members ? b.members.some(m => live.has(m)) : live.has(b.id)) ? 'building' : '');
+  const proposed = S.arch.blocks.filter(b => b.status === 'proposed');
+  const rv = $('#review'); rv.classList.toggle('hidden', !proposed.length);
+  rv.textContent = `${proposed.length} mudança${proposed.length > 1 ? 's' : ''} proposta${proposed.length > 1 ? 's' : ''} · revisar`;
+};
+$('#review').onclick = () => {
+  const proposed = S.arch.blocks.filter(b => b.status === 'proposed');
+  const s = sheet(`<h3>Mudanças propostas na arquitetura</h3>
+    <pre>${proposed.map(b => `+ ${esc(b.name)}  (${KIND[b.kind] || b.kind}${b.files.length ? ', ' + b.files.length + ' arquivos' : ', ainda sem arquivos'})`).join('\n')}</pre>
+    <div class="decide-bar"><button class="btn ghost press" id="r-one">Revisar uma a uma</button><button class="btn primary press" id="r-all">Incorporar todas</button></div>`);
+  s.querySelector('#r-one').onclick = () => { closeOverlays(); Ga.select(proposed[0].id); };
+  s.querySelector('#r-all').onclick = async () => { closeOverlays(); S.arch = await invoke('arch_patch', { patches: proposed.map(b => ({ id: b.id, review: 'accept' })) }); render('arch'); };
+};
+
+// ---------- Building ----------
+R.building = () => {
+  const tn = S.turn, working = S.agent === 'working';
+  const has = tn.steps.length > 0 || tn.blocks.size > 0;
+  $('#s-building').classList.toggle('has', has);
+  const done = S.todos.filter(t => t.status === 'completed').length, doing = S.todos.find(t => t.status === 'in_progress');
+  const running = tn.steps.findLast?.(s => s.status === 'running');
+  $('#task').textContent = doing?.active || doing?.content || running?.label || (working ? 'Pensando…' : has ? 'Concluído' : 'Nada sendo construído agora');
+  const prog = $('#progress');
+  prog.className = 'progress' + (S.todos.length ? '' : working ? ' indeterminate' : ' off');
+  $('#prog').style.width = S.todos.length ? (done / S.todos.length * 100) + '%' : '';
+  $('#prog-label').textContent = S.todos.length ? `${done} de ${S.todos.length} etapas` : '';
+
+  $('#timeline').innerHTML = tn.steps.map(s => `<li class="${s.status === 'done' && s.failed ? 'failed' : s.status}">${s.status === 'running' ? '<i class="st"></i>' : s.failed ? '<i class="st fail"></i>' : '<i class="st ok"></i>'}${esc(s.label)}${s.n > 1 ? `<small>×${s.n}</small>` : ''}</li>`).join('');
+  const tl = $('#timeline'); tl.scrollLeft = tl.scrollWidth;
+  $('#deps').innerHTML = tn.deps.map(d => { const slug = depIcon(d.name); return `<span class="chip ${d.status}">${slug ? `<span class="ico" style="--m:url(icons/${slug}.svg);background:${COLORS[slug] || 'var(--fg-2)'}"></span>` : ''}${esc(d.name)}</span>`; }).join('');
+  $('#tests').innerHTML = tn.tests.map(t => `<span class="testi"><i class="st ${t.status === 'run' ? '' : t.status}"></i>${esc(t.cmd.length > 40 ? t.cmd.slice(0, 40) + '…' : t.cmd)}${t.note ? ` <small class="muted">${esc(t.note)}</small>` : ''}</span>`).join('');
+
+  if (!has || S.view !== 'building') return;
+  // Recorte da tarefa: blocos tocados neste turno + vizinhos (apagados) para dar contexto.
+  const archBlocks = new Map((S.arch?.blocks || []).map(b => [b.id, b]));
+  const scope = new Set([...tn.blocks, ...tn.added]);
+  const blocks = [];
+  let ghostY = Math.max(0, ...[...archBlocks.values()].map(b => b.y)) + BH + 40;
+  for (const id of scope) {
+    const b = archBlocks.get(id) || { id, name: blockName(id), kind: kindOf(id), status: 'proposed', tech: [], files: [...tn.files.keys()].filter(p => moduleOf(p) === id), x: 0, y: (ghostY += BH + 30) };
+    blocks.push(b);
+  }
+  const links = (S.arch?.links || []).filter(l => scope.has(l.from) || scope.has(l.to));
+  for (const l of links) for (const id of [l.from, l.to]) if (!scope.has(id) && archBlocks.has(id) && !blocks.some(b => b.id === id)) blocks.push(archBlocks.get(id));
+  const live = liveBlocks();
+  // Reenquadra quando o recorte muda ou quando um bloco ganha a posição definitiva da arquitetura.
+  const key = blocks.filter(b => scope.has(b.id)).map(b => `${b.id}@${b.x},${b.y}`).sort().join();
+  if (Gb.scopeKey !== key) { Gb.scopeKey = key; Gb.fitted = false; }
+  Gb.set(blocks, links, x => x.id ? (scope.has(x.id) ? (live.has(x.id) ? 'building' : 'done') : 'faded') : (scope.has(x.from) && scope.has(x.to) ? '' : 'faded'));
+};
+const DEP_ICON = { next: 'nextdotjs', vue: 'vuedotjs', '@neondatabase/serverless': 'postgresql', pg: 'postgresql', postgres: 'postgresql', sqlx: 'postgresql', '@supabase/supabase-js': 'supabase', '@prisma/client': 'prisma', 'drizzle-orm': 'drizzle', '@tauri-apps/api': 'tauri', tauri: 'tauri', 'better-sqlite3': 'sqlite', rusqlite: 'sqlite', redis: 'redis', ioredis: 'redis', mongodb: 'mongodb', mongoose: 'mongodb', wrangler: 'cloudflare', '@anthropic-ai/sdk': 'anthropic', anthropic: 'anthropic' };
+const depIcon = n => DEP_ICON[n] || (COLORS[n] ? n : COLORS[n.replace(/[^a-z0-9]/g, '')] ? n.replace(/[^a-z0-9]/g, '') : null);
+setInterval(() => { if (S.agent === 'working' || [...S.files.values()].some(f => f.live)) { render('arch', 'building'); litOrbs(); } }, 2500);
+
+// ---------- popover do bloco ----------
+function hideCard() { $('#ncard').classList.add('hidden'); }
+const ago = s => { const d = Date.now() / 1000 - s; return d < 60 ? 'agora' : d < 3600 ? `${Math.round(d / 60)} min` : d < 86400 ? `${Math.round(d / 3600)} h` : `${Math.round(d / 86400)} d`; };
+function showCard(id, el) {
+  const sys = id.startsWith('kind:');
+  const all = S.arch?.blocks || [];
+  let b = all.find(x => x.id === id);
+  if (sys) { const [bs] = systemLevel(all.filter(x => x.status !== 'ignored'), []); b = bs.find(x => x.id === id); }
+  if (!b) return;
+  const links = S.arch?.links || [];
+  const ids = sys ? new Set(b.members) : new Set([id]);
+  const uses = [...new Set(links.filter(l => ids.has(l.from) && !ids.has(l.to)).map(l => l.to))];
+  const usedBy = [...new Set(links.filter(l => ids.has(l.to) && !ids.has(l.from)).map(l => l.from))];
+  const isExt = x => /^(ext|infra):/.test(x);
+  const btns = list => list.map(x => `<button class="press" data-go="${esc(x)}">${esc(blockName(x))}</button>`).join('');
+  const git = S.git?.files || {};
+  const card = $('#ncard');
+  card.innerHTML = `
+    <div><h3>${esc(b.name)}</h3><div class="meta"><span class="tag">${esc(KIND[b.kind] || b.kind)}</span><span class="tag ${b.status}">${esc(STATUS[b.status] || b.status)}</span><span>${esc(sys ? b.members.length + ' blocos' : b.id)}</span></div></div>
+    ${sys ? '' : `<div><h4>Responsabilidade</h4><textarea id="resp" placeholder="Qual é o papel deste bloco no sistema?">${esc(b.responsibility)}</textarea>
+      ${b.responsibility ? '' : '<button class="btn ghost press" id="describe" style="padding:4px 8px;font-size:12px">Descrever com o agente</button>'}</div>`}
+    ${b.tech.length ? `<div><h4>Stack</h4><div class="logos">${b.tech.map(t => `<span><span class="ico" style="--m:url(icons/${t}.svg);background:${COLORS[t] || 'var(--fg-2)'}"></span>${esc(t)}</span>`).join('')}</div></div>` : ''}
+    ${uses.filter(x => !isExt(x)).length ? `<div><h4>Usa</h4><div class="links">${btns(uses.filter(x => !isExt(x)))}</div></div>` : ''}
+    ${uses.filter(isExt).length ? `<div><h4>Serviços externos</h4><div class="links">${btns(uses.filter(isExt))}</div></div>` : ''}
+    ${usedBy.length ? `<div><h4>Usado por</h4><div class="links">${btns(usedBy)}</div></div>` : ''}
+    ${b.files.length ? `<div><h4>Arquivos</h4><ul>${b.files.slice(0, 40).map(f => { const s = git[f]; return `<li><span>${esc(f)}</span>${s ? `<span class="stat"><span class="a">+${s.added}</span><span class="d">−${s.deleted}</span></span>` : ''}</li>`; }).join('')}${b.files.length > 40 ? `<li class="muted">+${b.files.length - 40} arquivos</li>` : ''}</ul></div>` : ''}
+    ${b.decisions?.length ? `<div><h4>Decisões</h4><ul>${b.decisions.slice(-5).reverse().map(n => `<li><span>${esc(n.text)}</span><span class="muted">${ago(n.at)}</span></li>`).join('')}</ul></div>` : ''}
+    ${b.history?.length ? `<div><h4>Histórico</h4><ul>${b.history.slice(-6).reverse().map(n => `<li><span>${esc(n.text)}</span><span class="muted">${ago(n.at)}</span></li>`).join('')}</ul></div>` : ''}
+    ${b.status === 'proposed' ? '<div class="decide-bar"><button class="btn ghost press" data-review="ignore">Ignorar</button><button class="btn primary press" data-review="accept">Incorporar</button></div>' : ''}`;
+  card.classList.remove('hidden');
+  // Posiciona ao lado do bloco, dentro da área central.
+  const area = $('.states').getBoundingClientRect(), r = el?.getBoundingClientRect();
+  if (r) {
+    let x = r.right - area.left + 12, y = r.top - area.top;
+    if (x + 340 > area.width) x = r.left - area.left - 342;
+    card.style.left = Math.max(12, x) + 'px'; card.style.top = Math.max(8, Math.min(y, area.height - card.offsetHeight - 120)) + 'px';
+  }
+  card.querySelectorAll('[data-go]').forEach(x => x.onclick = () => { const g = S.view === 'building' ? Gb : Ga; if (g.nodes.has(x.dataset.go)) g.select(x.dataset.go); });
+  const resp = card.querySelector('#resp');
+  if (resp) resp.onchange = () => invoke('arch_patch', { patches: [{ id, responsibility: resp.value }] }).then(a => S.arch = a);
+  const d = card.querySelector('#describe');
+  if (d) d.onclick = () => { hideCard(); send(`Leia os arquivos do bloco "${b.name}" (${b.files.slice(0, 12).join(', ')}) e escreva em .sapo/architecture.json, só no campo "responsibility" do bloco com id "${b.id}", uma frase curta sobre o papel dele no sistema. Não altere mais nada.`); };
+  card.querySelectorAll('[data-review]').forEach(x => x.onclick = async () => { S.arch = await invoke('arch_patch', { patches: [{ id, review: x.dataset.review }] }); hideCard(); render('arch'); });
+}
+
+// ---------- Decision ----------
+function onPermission(req) {
+  if (req.tool_name === 'AskUserQuestion') {
+    S.decisions.push({ req, picks: {}, other: {} });
+    if (!S.manual || S.view === 'idle' || S.view === 'building') go('decision', false);
+    toast('O agente precisa de uma decisão sua');
+    return render('decision', 'seg');
+  }
+  showPermission(req);
+}
+R.decision = () => {
+  const box = $('#decision');
+  const d = S.decisions[0];
+  const hist = S.history.length ? `<div class="history"><h3>Decisões desta sessão</h3>${S.history.map(x => `<div>${esc(x.q)} → <b>${esc(x.a)}</b></div>`).join('')}</div>` : '';
+  if (!d) {
+    box.innerHTML = `<p class="empty">Nenhuma decisão pendente. Quando o agente chegar numa escolha de arquitetura, as alternativas aparecem aqui para você decidir.</p>
+      ${S.root ? '<div style="text-align:center;margin-top:16px"><button class="btn ghost press" id="ask-alts">Pedir alternativas para a arquitetura atual</button></div>' : ''}${hist}`;
+    const b = $('#ask-alts'); if (b) b.onclick = () => send('Analise a arquitetura atual deste projeto e, se houver uma decisão importante em aberto ou um ponto fraco, me apresente as alternativas com AskUserQuestion.');
+    return;
+  }
+  const qs = d.req.input.questions || [];
+  box.innerHTML = qs.map((q, qi) => `<div class="q" data-q="${qi}">
+      <div class="hdr">${esc(q.header || 'Decisão')}</div><h2>${esc(q.question)}</h2>
+      <div class="opts">${q.options.map((o, oi) => `<button class="opt press${(d.picks[qi] || []).includes(oi) ? ' sel' : ''}" data-o="${oi}">
+        <strong>${esc(o.label)}</strong>${o.description ? `<p>${esc(o.description)}</p>` : ''}${o.preview ? `<pre>${esc(o.preview)}</pre>` : ''}</button>`).join('')}</div>
+      <div class="other"><input placeholder="Ou responda com outra coisa…" data-other="${qi}" value="${esc(d.other[qi] || '')}"></div>
+    </div>`).join('') + `<div class="decide-bar"><button class="btn ghost press" id="d-deny">Deixar o agente decidir</button><button class="btn primary press" id="d-ok">Confirmar escolha</button></div>${hist}`;
+  box.querySelectorAll('.opt').forEach(b => b.onclick = () => {
+    const qi = +b.closest('.q').dataset.q, oi = +b.dataset.o, q = qs[qi];
+    const cur = d.picks[qi] || [];
+    d.picks[qi] = q.multiSelect ? (cur.includes(oi) ? cur.filter(x => x !== oi) : [...cur, oi]) : [oi];
+    render('decision');
+  });
+  box.querySelectorAll('[data-other]').forEach(i => i.oninput = () => d.other[+i.dataset.other] = i.value);
+  $('#d-ok').onclick = () => {
+    const answers = {};
+    for (const [qi, q] of qs.entries()) {
+      const other = (d.other[qi] || '').trim();
+      const picked = (d.picks[qi] || []).map(i => q.options[i].label);
+      const a = other || picked.join(', ');
+      if (!a) return toast('Escolha uma opção em cada pergunta');
+      answers[q.question] = a; S.history.push({ q: q.question, a });
+    }
+    // A decisão fica registrada nos blocos que o agente está construindo.
+    const notes = Object.entries(answers).map(([q, a]) => `${q} → ${a}`).join(' · ');
+    (S.turn.decisionNotes ||= []).push(notes); // gravada nos blocos do turno quando ele terminar
+    invoke('agent_decide', { decision: { request_id: d.req.request_id, allow: true, updated_input: { ...d.req.input, answers } } }).catch(e => toast(String(e)));
+    S.decisions.shift(); render('decision', 'seg');
+    if (!S.decisions.length && S.agent === 'working') go('building', false);
+  };
+  $('#d-deny').onclick = () => {
+    invoke('agent_decide', { decision: { request_id: d.req.request_id, allow: false, message: 'O usuário preferiu que você decida com base no seu melhor julgamento. Explique a escolha.' } });
+    S.decisions.shift(); render('decision', 'seg');
+  };
+};
+
+// ---------- permissões ----------
+function showPermission(req) {
+  const p = $('#perm'), i = req.input || {};
+  const what = i.command || i.file_path || i.url || i.pattern || JSON.stringify(i).slice(0, 120);
+  p.innerHTML = `<div><strong>Permitir ${esc(req.tool_name)}?</strong><code>${esc(rel(what))}</code>${i.description ? `<span class="muted">${esc(i.description)}</span>` : ''}</div>
+    <div class="decide-bar"><button class="btn ghost press" data-a="0">Negar</button><button class="btn primary press" data-a="1">Permitir</button></div>`;
+  p.classList.remove('hidden');
+  p.querySelectorAll('button').forEach(b => b.onclick = () => {
+    invoke('agent_decide', { decision: { request_id: req.request_id, allow: b.dataset.a === '1' } }).catch(e => toast(String(e)));
+    p.classList.add('hidden');
+  });
+}
+
+// ---------- composer, modelo e comandos ----------
+async function send(text) {
+  text = text.trim(); if (!text) return;
+  if (!S.root) return toast('Abra um projeto primeiro');
+  S.msgs.push({ who: 'user', text }); render('transcript');
+  S.manual = false;
+  // Novo pedido = novo recorte no Building (a arquitetura persistente continua).
+  if (S.agent !== 'working') { S.turn = newTurn(); stepOfTool.clear(); S.todos = []; render('building'); }
+  try { await invoke('agent_send', { text }); } catch (e) { toast(String(e)); }
+}
+$('#composer').addEventListener('submit', e => {
+  e.preventDefault();
+  if (S.agent === 'working' && !$('#ask').value.trim()) return invoke('agent_control', { requestId: 'int-' + Date.now(), request: { subtype: 'interrupt' } });
+  const v = $('#ask').value; $('#ask').value = ''; send(v);
+});
+$('#ask').addEventListener('input', e => { if (e.target.value === '/') { e.target.value = ''; openPalette(''); } });
+
+R.model = () => {
+  const m = S.models.find(m => m.resolvedModel === S.modelId || m.value === S.model);
+  $('#mname').textContent = m ? m.displayName.replace(/\s*\(.*\)/, '') : (S.modelId || 'modelo').replace(/^claude-/, '');
+};
+$('#model').onclick = () => {
+  const pop = $('#models');
+  if (!pop.classList.contains('hidden')) return pop.classList.add('hidden');
+  if (!S.models.length) return toast('Os modelos aparecem quando o agente acordar');
+  pop.innerHTML = S.models.map(m => `<button class="press${m.resolvedModel === S.modelId ? ' on' : ''}" data-v="${esc(m.value)}">${esc(m.displayName)}<small>${esc(m.description || '')}</small></button>`).join('');
+  pop.classList.remove('hidden');
+  pop.querySelectorAll('button').forEach(b => b.onclick = () => {
+    S.model = b.dataset.v; pop.classList.add('hidden');
+    invoke('agent_control', { requestId: 'model-' + Date.now(), request: { subtype: 'set_model', model: b.dataset.v } }).catch(e => toast(String(e)));
+  });
+};
+
+let pIndex = 0, pItems = [];
+function openPalette(filter) {
+  $('#palette').classList.remove('hidden'); $('#pq').value = filter; drawPalette(); $('#pq').focus();
+}
+function drawPalette() {
+  const q = $('#pq').value.toLowerCase();
+  const all = [{ name: 'model', desc: 'Trocar o modelo', action: () => $('#model').click() }, ...S.commands];
+  pItems = all.filter(c => !q || c.name.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q)).slice(0, 60);
+  pIndex = Math.min(pIndex, Math.max(0, pItems.length - 1));
+  $('#plist').innerHTML = pItems.map((c, i) => `<button class="${i === pIndex ? 'on' : ''}" data-i="${i}"><code>/${esc(c.name)}</code><span>${esc(c.desc)}</span></button>`).join('')
+    || `<p class="muted" style="padding:10px 12px">${S.commands.length ? 'Nada encontrado' : 'Os comandos aparecem quando o agente acordar'}</p>`;
+  $('#plist').querySelectorAll('button').forEach(b => b.onclick = () => runCommand(pItems[+b.dataset.i]));
+}
+function runCommand(c) {
+  closeOverlays(); if (!c) return;
+  if (c.action) return c.action();
+  if (c.hint) { $('#ask').value = `/${c.name} `; $('#ask').focus(); } else send('/' + c.name);
+}
+$('#pq').addEventListener('input', () => { pIndex = 0; drawPalette(); });
+$('#pq').addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { pIndex = Math.min(pIndex + 1, pItems.length - 1); drawPalette(); e.preventDefault(); }
+  if (e.key === 'ArrowUp') { pIndex = Math.max(pIndex - 1, 0); drawPalette(); e.preventDefault(); }
+  if (e.key === 'Enter') runCommand(pItems[pIndex]);
+});
+document.querySelectorAll('.shortcuts [data-filter]').forEach(b => b.onclick = () => openPalette(b.dataset.filter));
+function closeOverlays() { ['#palette', '#sheet', '#models', '#transcript'].forEach(s => $(s).classList.add('hidden')); }
+addEventListener('pointerdown', e => { if (!e.target.closest('#palette, #sheet, #models, #model, #transcript, #caption, .shortcuts, #actions')) closeOverlays(); });
+
+// ---------- conversa (escondida por padrão: o centro é visual) ----------
+function md(s) {
+  return esc(s).replace(/```\w*\n([\s\S]*?)```/g, '<pre><code>$1</code></pre>').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+}
+R.transcript = () => {
+  const last = [...S.msgs].reverse().find(m => m.who === 'bot');
+  $('#caption').textContent = last ? last.text.replace(/\s+/g, ' ').slice(0, 200) : '';
+  const t = $('#transcript'); if (t.classList.contains('hidden')) return;
+  t.innerHTML = S.msgs.slice(-80).map(m => `<div class="m-${m.who}">${m.who === 'bot' ? md(m.text) : esc(m.text)}</div>`).join('');
+  t.scrollTop = t.scrollHeight;
+};
+$('#caption').onclick = () => { $('#transcript').classList.toggle('hidden'); render('transcript'); };
+
+// ---------- git, servidor local e deploy ----------
+function sheet(html) { const s = $('#sheet'); s.innerHTML = html; s.classList.remove('hidden'); return s; }
+$('#a-commit').onclick = () => {
+  const files = Object.entries(S.git?.files || {});
+  const s = sheet(`<h3>Commitar ${files.length} arquivo(s)</h3>
+    <pre>${files.slice(0, 40).map(([p, f]) => `${f.status} ${esc(p)}  +${f.added} −${f.deleted}`).join('\n')}</pre>
+    <input id="cmsg" placeholder="Mensagem do commit">
+    <div class="decide-bar"><button class="btn ghost press" id="c-ai">Pedir mensagem ao agente</button><button class="btn primary press" id="c-ok">Commitar</button></div>`);
+  s.querySelector('#cmsg').focus();
+  s.querySelector('#c-ai').onclick = () => { closeOverlays(); send('Escreva uma mensagem de commit curta (em uma linha) para as mudanças atuais, sem commitar. Responda só a mensagem.'); };
+  const ok = async () => {
+    try { const out = await invoke('git_commit', { message: s.querySelector('#cmsg').value }); closeOverlays(); toast(out.split('\n')[0]); }
+    catch (e) { toast(String(e)); }
+  };
+  s.querySelector('#c-ok').onclick = ok;
+  s.querySelector('#cmsg').onkeydown = e => e.key === 'Enter' && ok();
+};
+$('#a-push').onclick = async () => {
+  $('#a-push').classList.add('busy');
+  try { const out = await invoke('git_push'); toast(out.split('\n').pop() || 'Push feito'); } catch (e) { toast(String(e)); }
+  $('#a-push').classList.remove('busy');
+};
+const logs = { dev: [], deploy: [] };
+$('#a-dev').onclick = async () => {
+  if (S.tasks.dev) { await invoke('task_stop', { kind: 'dev' }).catch(e => toast(String(e))); return; }
+  try { const label = await invoke('task_start', { kind: 'dev' }); S.tasks.dev = { url: null }; logs.dev = []; $('#a-dev').classList.add('on'); toast(`Subindo: ${label}`); }
+  catch (e) { toast(String(e)); }
+};
+$('#a-deploy').onclick = async () => {
+  if (S.tasks.deploy) return showLog('deploy');
+  const ok = T ? await T.dialog.ask(`Rodar o deploy?\n\n${S.deploy.label}`, { title: 'Deploy', kind: 'warning', okLabel: 'Fazer deploy', cancelLabel: 'Cancelar' }) : false;
+  if (!ok) return;
+  try { await invoke('task_start', { kind: 'deploy' }); S.tasks.deploy = {}; logs.deploy = []; $('#a-deploy').classList.add('busy'); showLog('deploy'); }
+  catch (e) { toast(String(e)); }
+};
+function showLog(kind) {
+  const s = sheet(`<h3>${kind === 'dev' ? 'Servidor local' : 'Deploy'}</h3><pre id="log"></pre><div class="decide-bar"><button class="btn ghost press" id="l-close">Fechar</button></div>`);
+  s.querySelector('#l-close').onclick = closeOverlays; drawLog(kind);
+}
+function drawLog(kind) { const l = $('#log'); if (l && !$('#sheet').classList.contains('hidden')) { l.textContent = logs[kind].slice(-300).join('\n'); l.scrollTop = l.scrollHeight; } }
+listen('task', ({ kind, line, url, exit }) => {
+  if (line != null) {
+    logs[kind].push(line); drawLog(kind);
+    if (url && kind === 'dev' && S.tasks.dev && !S.tasks.dev.url) {
+      S.tasks.dev.url = url;
+      toastHtml(`Servidor no ar: <a href="#" id="t-open">${esc(url)}</a> · <a href="#" id="t-log">log</a>`);
+      $('#t-open').onclick = e => { e.preventDefault(); invoke('open_url', { url }); };
+      $('#t-log').onclick = e => { e.preventDefault(); showLog('dev'); };
+    }
+  }
+  if (exit !== undefined) {
+    delete S.tasks[kind];
+    $('#a-' + kind).classList.remove('on', 'busy');
+    if (kind === 'deploy') toast(exit === 0 ? 'Deploy concluído' : `Deploy falhou (código ${exit}). Veja o log.`);
+    else toast('Servidor local parado');
+  }
+});
+
+// ---------- tooltip e toast ----------
+const tip = $('#tip');
+function tipShow(e, html) { tip.innerHTML = html; tip.classList.add('show'); tipMove(e); }
+function tipMove(e) { tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px'; }
+function tipHide() { tip.classList.remove('show'); }
+let toastTimer = 0;
+function toastHtml(html, ms = 6000) { const t = $('#toast'); t.innerHTML = html; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms); }
+function toast(text) { toastHtml(esc(text), 4500); }
+
+// ---------- início ----------
+setAgent('sleeping');
+render('seg', 'idle', 'building', 'decision', 'git');
+const last = store.get('last-project');
+if (last && T) openProject(last);

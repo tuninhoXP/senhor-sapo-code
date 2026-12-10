@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Senhor Sapo Code</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-view="idle" data-agent="sleeping">
+<div class="app">
+  <aside class="sidebar">
+    <div class="titlebar" data-tauri-drag-region></div>
+    <button class="project press" id="open" title="Abrir projeto">
+      <svg viewBox="0 0 20 20"><path d="M2.5 6a2 2 0 0 1 2-2h3.2l1.6 1.8h6.2a2 2 0 0 1 2 2V14a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z"/></svg>
+      <span id="pname">Abrir projeto</span>
+      <span class="branch" id="branch"></span>
+    </button>
+    <nav class="tree" id="tree"></nav>
+
+    <div class="actions-bar" id="actions">
+      <button class="act press" id="a-commit" title="Commitar"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M2.5 10H7M13 10h4.5"/></svg><b id="n-changes"></b></button>
+      <button class="act press" id="a-push" title="Enviar (push)"><svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg><b id="n-ahead"></b></button>
+      <button class="act press" id="a-dev" title="Subir servidor local"><svg viewBox="0 0 20 20"><path d="M7 5.5v9l7-4.5z"/></svg></button>
+      <button class="act press" id="a-deploy" title="Deploy"><svg viewBox="0 0 20 20"><path d="M10 2.5c3 2 4 5 4 8l-2 2H8l-2-2c0-3 1-6 4-8z"/><circle cx="10" cy="8" r="1.3"/><path d="M8 14.5l-1 3M12 14.5l1 3"/></svg></button>
+    </div>
+    <nav class="shortcuts">
+      <button class="press" data-filter="memory"><svg viewBox="0 0 20 20"><path d="M10 3l7 3.5-7 3.5-7-3.5z"/><path d="M3 10l7 3.5 7-3.5"/><path d="M3 13.5L10 17l7-3.5"/></svg>Memória</button>
+      <button class="press" data-filter="schedule"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.5 2"/></svg>Agendados</button>
+      <button class="press" data-filter=""><svg viewBox="0 0 20 20"><path d="M7 4l-3 12M16 4l-3 12"/></svg>Comandos <kbd>⌘K</kbd></button>
+      <button class="press" id="customize"><svg viewBox="0 0 20 20"><path d="M4 16l8.5-8.5M11 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/></svg>Personalizar</button>
+    </nav>
+  </aside>
+
+  <main class="center">
+    <header class="topbar" data-tauri-drag-region>
+      <div class="seg" role="tablist" id="seg">
+        <button data-v="idle" class="press">Idle</button>
+        <button data-v="building" class="press">Building</button>
+        <button data-v="architecture" class="press">Architecture</button>
+        <button data-v="decision" class="press">Decision<i class="badge" id="dbadge"></i></button>
+        <span class="seg-pill" id="segpill"></span>
+      </div>
+      <span class="agent-state" id="astate"><i></i><span>dormindo</span></span>
+    </header>
+
+    <section class="states">
+      <!-- IDLE -->
+      <div class="state" id="s-idle">
+        <div class="stage" id="stage">
+          <div class="glow"></div>
+          <div class="orbit" id="orbit"></div>
+          <div class="mascot-wrap" id="mascot"><img class="mascot" id="mascot-img" src="mascote-sapo.webp" alt="Senhor Sapo"></div>
+        </div>
+        <p class="idle-hint" id="idle-hint">Abra um projeto para começar.</p>
+      </div>
+
+      <!-- BUILDING -->
+      <div class="state canvas-state" id="s-building">
+        <div class="build-head">
+          <img class="mini-mascot" src="mascote-sapo.webp" alt="">
+          <div class="task"><strong id="task">Nada sendo construído agora</strong>
+            <div class="progress" id="progress"><i id="prog"></i></div></div>
+          <span class="muted" id="prog-label"></span>
+        </div>
+        <svg class="graph" id="g-build"></svg>
+        <div class="build-foot">
+          <div class="chips" id="deps"></div>
+          <div class="tests" id="tests"></div>
+          <ol class="timeline" id="timeline"></ol>
+        </div>
+        <p class="empty" id="build-empty">Quando o agente começar, os blocos que ele está construindo aparecem aqui, com as conexões, as dependências e os testes, conforme acontecem.</p>
+      </div>
+
+      <!-- ARCHITECTURE -->
+      <div class="state canvas-state" id="s-architecture">
+        <svg class="graph" id="g-arch"></svg>
+        <div class="canvas-bar">
+          <div class="seg small" id="level"><button data-l="modules" class="press on">Módulos</button><button data-l="system" class="press">Sistema</button></div>
+          <button class="btn ghost press hidden" id="review"></button>
+        </div>
+        <div class="graph-legend">
+          <span><i class="l-active"></i>em construção</span><span><i class="l-proposed"></i>proposto</span><span><i class="l-planned"></i>planejado</span><span><i class="l-git"></i>mudou no git</span>
+          <span class="muted">arraste blocos para organizar · role para zoom</span>
+        </div>
+        <p class="empty" id="arch-empty"></p>
+      </div>
+      <div class="popover node-card glass hidden" id="ncard"></div>
+
+      <!-- DECISION -->
+      <div class="state" id="s-decision">
+        <div id="decision"></div>
+      </div>
+    </section>
+
+    <div class="dock">
+      <div class="permission glass hidden" id="perm"></div>
+      <button class="caption" id="caption" title="Ver conversa"></button>
+      <div class="transcript glass hidden" id="transcript"></div>
+      <form class="composer glass" id="composer">
+        <button type="button" class="model press" id="model" title="Trocar modelo (/model)"><span class="claude-ico"></span><span id="mname">modelo</span></button>
+        <input id="ask" placeholder="Como posso ajudar no seu projeto?" autocomplete="off" spellcheck="false">
+        <button class="send press" id="send" aria-label="Enviar"><svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg></button>
+      </form>
+      <div class="popover glass hidden" id="models"></div>
+    </div>
+  </main>
+</div>
+
+<div class="palette glass hidden" id="palette">
+  <input id="pq" placeholder="Buscar comando ou skill…" autocomplete="off" spellcheck="false">
+  <div id="plist"></div>
+</div>
+<div class="sheet glass hidden" id="sheet"></div>
+<div class="toast glass" id="toast"></div>
+<div class="tooltip glass" id="tip"></div>
+<input type="file" id="mascot-file" accept="image/*" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -38,6 +38,8 @@ pub struct SessionConfig {
     pub mcp_config: Option<String>,
     /// Fontes de settings (`user,project,local`). `None` = padrão do claude.
     pub setting_sources: Option<String>,
+    /// Texto extra no system prompt (ex.: pedir decisões via AskUserQuestion).
+    pub append_system_prompt: Option<String>,
 }
 
 impl SessionConfig {
@@ -49,6 +51,7 @@ impl SessionConfig {
             model: None,
             mcp_config: None,
             setting_sources: None,
+            append_system_prompt: None,
         }
     }
 
@@ -74,6 +77,9 @@ impl SessionConfig {
         }
         if let Some(m) = &self.model {
             a.extend(["--model".into(), m.clone()]);
+        }
+        if let Some(p) = &self.append_system_prompt {
+            a.extend(["--append-system-prompt".into(), p.clone()]);
         }
         if let Some(r) = &self.resume {
             a.extend(["--resume".into(), r.clone()]);
@@ -133,6 +139,12 @@ impl Session {
     /// Envia uma mensagem do usuário.
     pub async fn send(&mut self, text: &str) -> Result<(), Error> {
         self.write(&protocol::user_message(text)).await
+    }
+
+    /// Envia um pedido de controle (`set_model`, `interrupt`...). A resposta chega
+    /// como [`Event::ControlResponse`] com o mesmo `request_id`.
+    pub async fn control(&mut self, request_id: &str, request: Value) -> Result<(), Error> {
+        self.write(&protocol::control_request(request_id, request)).await
     }
 
     /// Responde a um pedido de permissão.

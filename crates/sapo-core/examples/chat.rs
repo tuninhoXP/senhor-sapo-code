@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(ev) = s.next_event().await {
         match ev {
             Event::Init { session_id, model } => println!("· sessão {session_id} ({})", model.unwrap_or_default()),
-            Event::Text(t) => println!("\n{t}"),
+            Event::Text { text } => println!("\n{text}"),
             Event::ToolUse { name, input, .. } => println!("🔧 {name} {input}"),
             Event::Permission(req) => {
                 print!("🔐 permitir {} {}? [s/n] ", req.tool_name, req.input);

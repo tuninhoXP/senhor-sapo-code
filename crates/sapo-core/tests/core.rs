@@ -9,7 +9,7 @@ fn parses_recorded_session() {
     assert!(matches!(events.first(), Some(Event::Init { .. })));
     assert!(events.iter().any(|e| matches!(e, Event::ToolUse { name, .. } if name == "Write")));
     assert!(events.iter().any(|e| matches!(e, Event::ToolResult { is_error: true, .. })));
-    assert!(events.iter().any(|e| matches!(e, Event::Text(_))));
+    assert!(events.iter().any(|e| matches!(e, Event::Text { .. })));
     assert!(matches!(events.iter().rev().find(|e| matches!(e, Event::Result { .. })), Some(Event::Result { is_error: false, .. })));
 }
 
@@ -60,4 +60,104 @@ fn detects_stack_and_infra() {
         assert!(icons.contains(&want), "faltou {want}: {icons:?}");
     }
     assert_eq!(found.iter().find(|t| t.icon == "cloudflare").unwrap().kind, Kind::Infra);
+}
+
+#[test]
+fn builds_import_graph_with_externals() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    for d in ["src/auth", "src/lib", "src/db"] {
+        std::fs::create_dir_all(p.join(d)).unwrap();
+    }
+    std::fs::write(p.join("src/auth/login.ts"), "import { isEmail } from '../lib/validate'\nimport { q } from '../db'\n").unwrap();
+    std::fs::write(p.join("src/lib/validate.ts"), "export const isEmail = (v: string) => v.includes('@')\n").unwrap();
+    std::fs::write(p.join("src/db/index.ts"), "import { neon } from '@neondatabase/serverless'\nexport const q = neon('')\n").unwrap();
+
+    let g = sapo_core::graph::build(p, 1000);
+    let ids: Vec<_> = g.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert!(ids.contains(&"src/auth") && ids.contains(&"src/lib") && ids.contains(&"ext:Neon Postgres"), "{ids:?}");
+    let has = |a: &str, b: &str| g.edges.iter().any(|e| e.from == a && e.to == b);
+    assert!(has("src/auth", "src/lib"));
+    assert!(has("src/auth", "src/db"));
+    assert!(has("src/db", "ext:Neon Postgres"));
+}
+
+#[test]
+fn rust_modules_resolve() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    std::fs::create_dir_all(p.join("crates/core/src")).unwrap();
+    std::fs::create_dir_all(p.join("crates/app/src")).unwrap();
+    std::fs::write(p.join("crates/core/src/lib.rs"), "pub mod graph;\n").unwrap();
+    std::fs::write(p.join("crates/core/src/graph.rs"), "use sqlx::PgPool;\n").unwrap();
+    std::fs::write(p.join("crates/app/src/main.rs"), "fn main(){}\n").unwrap();
+    let g = sapo_core::graph::build(p, 1000);
+    assert!(g.edges.iter().any(|e| e.from == "crates/core" && e.to == "ext:SQL (sqlx)"), "{:?}", g.edges);
+}
+
+#[test]
+fn git_state_counts_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(p).args(args).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(p.join("a.txt"), "1\n2\n3\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "x"]);
+    std::fs::write(p.join("a.txt"), "1\nnovo\n3\n4\n").unwrap();
+    std::fs::write(p.join("b.txt"), "x\ny\n").unwrap();
+
+    let st = sapo_core::workspace::git_state(p).unwrap();
+    let a = &st.files["a.txt"];
+    assert_eq!((a.status, a.added, a.deleted), ('M', 2, 1));
+    let b = &st.files["b.txt"];
+    assert_eq!((b.status, b.added), ('?', 2));
+    assert!(!st.has_remote);
+}
+
+#[test]
+fn detects_dev_and_deploy_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    std::fs::write(p.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+    std::fs::write(p.join("pnpm-lock.yaml"), "").unwrap();
+    std::fs::write(p.join("wrangler.toml"), "").unwrap();
+    assert_eq!(sapo_core::tasks::dev(p).unwrap().label, "pnpm run dev");
+    assert_eq!(sapo_core::tasks::deploy(p).unwrap().label, "npx wrangler deploy");
+}
+
+#[test]
+fn architecture_is_incremental_and_stable() {
+    use sapo_core::arch;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    std::fs::create_dir_all(p.join("src/auth")).unwrap();
+    std::fs::create_dir_all(p.join("src/components")).unwrap();
+    std::fs::write(p.join("src/auth/login.ts"), "import x from '../components/Form'\n").unwrap();
+    std::fs::write(p.join("src/components/Form.tsx"), "export default 1\n").unwrap();
+
+    let mut a = arch::Architecture::default();
+    let r = arch::sync(&mut a, &sapo_core::graph::build(p, 100), &[]);
+    assert_eq!(r.added.len(), 2);
+    let auth = a.blocks.iter().find(|b| b.id == "src/auth").unwrap();
+    assert_eq!((auth.kind.as_str(), auth.status.as_str()), ("auth", "implemented"));
+    assert!(a.blocks.iter().find(|b| b.id == "src/components").unwrap().tech.contains(&"react".to_string()));
+
+    // O usuário arrasta um bloco; uma nova sincronização não pode mexer nele.
+    a.blocks[0].x = 999.0;
+    arch::save(p, &a).unwrap();
+    let mut a = arch::load(p).unwrap();
+    std::fs::create_dir_all(p.join("src/db")).unwrap();
+    std::fs::write(p.join("src/db/index.ts"), "import { neon } from '@neondatabase/serverless'\n").unwrap();
+    let r = arch::sync(&mut a, &sapo_core::graph::build(p, 100), &[]);
+    assert_eq!(a.blocks[0].x, 999.0);
+    assert!(r.added.contains(&"src/db".to_string()));
+    assert_eq!(a.blocks.iter().find(|b| b.id == "src/db").unwrap().status, "proposed");
+    assert_eq!(a.blocks.iter().find(|b| b.id == "ext:Neon Postgres").unwrap().kind, "database");
+
+    // Sem mudança real, nada muda.
+    let r = arch::sync(&mut a, &sapo_core::graph::build(p, 100), &[]);
+    assert!(!r.changed && r.added.is_empty());
 }

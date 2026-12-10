@@ -1,0 +1,21 @@
+[package]
+name = "senhor-sapo-code"
+version = "0.1.0"
+description = "App desktop leve para o Claude Code"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[build-dependencies]
+tauri-build = "2.8.0"
+
+[dependencies]
+ignore = "0.4.35"
+notify-debouncer-mini = "0.8.0"
+sapo-core = { path = "../../crates/sapo-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2.13.0", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2.9.0"
+tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "time", "macros", "rt"] }
+window-vibrancy = "0.8.1"

@@ -3,15 +3,18 @@
 use std::fs;
 use std::path::Path;
 
+use serde::Serialize;
+
 /// Categoria do item, para separar a órbita em Stack e Infra.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Stack,
     Infra,
 }
 
 /// Uma tecnologia detectada.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Tech {
     /// Slug do Simple Icons (ex.: `react`, `cloudflare`).
     pub icon: &'static str,
