@@ -965,9 +965,12 @@ mod tests {
             assert!(inside(&root, bad).is_err(), "deveria recusar {bad:?}");
         }
         // symlink para fora do projeto não pode ser usado como pasta
-        let outside = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
-        assert!(inside(&root, "link/x.txt").is_err());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+            assert!(inside(&root, "link/x.txt").is_err());
+        }
     }
 
     #[test]
