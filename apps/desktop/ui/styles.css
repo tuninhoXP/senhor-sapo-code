@@ -649,3 +649,8 @@ button.copy { padding: 3px; width: 22px; height: 22px; display: grid; place-item
 button.copy svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 button.copy.done { color: var(--frog); opacity: 1; }
 .m-text > button.copy-msg { position: absolute; right: -28px; bottom: 2px; top: auto; background: none; box-shadow: none; }
+
+/* Mensagem do sapo chegando (estilo iMessage): cresce do canto da bolha com uma mola curta */
+.m-text.arrive { transform-origin: 0% 100%; animation: bubblein .42s cubic-bezier(.2, 1.35, .4, 1) 1; }
+@keyframes bubblein { 0% { opacity: 0; transform: translateY(8px) scale(.85); } 60% { opacity: 1; } }
+.typing { transform-origin: 0% 100%; animation: bubblein .3s cubic-bezier(.2, 1.35, .4, 1) 1; }

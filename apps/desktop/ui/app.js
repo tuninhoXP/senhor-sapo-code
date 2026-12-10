@@ -942,7 +942,7 @@ $('#model').onclick = () => {
   const pop = $('#models');
   if (!pop.classList.contains('hidden')) return pop.classList.add('hidden');
   if (!S.models.length) return toast('Os modelos aparecem quando o agente acordar');
-  showAll = false; drawModels(); pop.classList.remove('hidden');
+  showAll = false; drawModels(); pop.classList.remove('hidden'); const r = $('#model').getBoundingClientRect(); pop.style.left = r.left + 'px'; pop.style.bottom = (innerHeight - r.top + 6) + 'px';
 };
 function drawModels() {
   const pop = $('#models'), list = S.models.filter(m => m.value !== 'default');
@@ -1158,19 +1158,21 @@ function toolDone(el, name, text, isError) {
   else if (['Grep', 'Glob'].includes(name)) meta.textContent = `${lines.length} resultado${lines.length === 1 ? '' : 's'}`;
 }
 let live = null, liveRaf = 0;
+// Enquanto o claude escreve, só a bolha "digitando"; a mensagem entra inteira quando pronta.
+// (Também é mais leve: nada de re-renderizar texto a cada pedacinho.)
 function liveText(t) {
-  if (!live) live = { el: addMsg('m-text live', ''), text: '' };
-  hideTyping();
+  if (!live) live = { text: '' };
   live.text += t;
-  if (!liveRaf) liveRaf = requestAnimationFrame(() => { liveRaf = 0; if (live) { live.el.textContent = live.text; stick(); } });
+  if (!typingEl || typingEl !== botBody?.lastElementChild) showTyping();
 }
 const COPY_BTN = '<button class="copy copy-msg" title="Copiar resposta"><svg viewBox="0 0 20 20"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg></button>';
 function finalText(text) {
-  if (live) { live.el.className = 'm-text'; live.el.innerHTML = md(text) + COPY_BTN; live.el.dataset.md = text; live = null; }
-  else { const el = addMsg('m-text', md(text) + COPY_BTN); el.dataset.md = text; }
+  live = null;
+  const el = addMsg('m-text arrive', md(text) + COPY_BTN); el.dataset.md = text;
+  el.addEventListener('animationend', () => el.classList.remove('arrive'), { once: true });
   stick();
 }
-function endLive() { if (live) { live.el.className = 'm-text'; live.el.innerHTML = md(live.text); live = null; } }
+function endLive() { if (live?.text) finalText(live.text); live = null; hideTyping(); }
 
 // ---------- visualizador de arquivos ----------
 const IMG = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i, MD = /\.(md|markdown|mdx)$/i;
