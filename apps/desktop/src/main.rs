@@ -37,6 +37,7 @@ struct AppState {
     agent: Mutex<Option<mpsc::Sender<Cmd>>>,
     watcher: Mutex<Option<Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>>>,
     tasks: Mutex<HashMap<String, u32>>,
+    agent_pid: std::sync::Arc<Mutex<Option<u32>>>,
 }
 
 enum Cmd {
@@ -338,7 +339,7 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
                     cfg.append_system_prompt = Some(DECISION_PROMPT.into());
                     status(&app, "starting");
                     match Session::spawn(&cfg).await {
-                        Ok(s) => { session = Some(s); status(&app, "ready"); }
+                        Ok(s) => { *app.state::<AppState>().agent_pid.lock().unwrap() = s.pid(); session = Some(s); status(&app, "ready"); }
                         Err(e) => { let _ = app.emit("agent", json!({"kind": "error", "data": e.to_string()})); continue; }
                     }
                 }
@@ -483,7 +484,8 @@ async fn task_start(app: AppHandle, state: State<'_, AppState>, kind: String) ->
         let (app, kind) = (app.clone(), kind.clone());
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stream).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            while let Ok(Some(raw)) = lines.next_line().await {
+                let line = strip_ansi(&raw); // sem códigos de cor: a URL sai limpa
                 let url = ["http://localhost", "http://127.0.0.1", "https://"]
                     .iter()
                     .find_map(|p| line.find(p).map(|i| line[i..].split_whitespace().next().unwrap_or("").trim_end_matches(['/', ',', ')']).to_owned()));
@@ -504,6 +506,47 @@ fn task_stop(state: State<'_, AppState>, kind: String) -> Res<()> {
     let pid = state.tasks.lock().unwrap().get(&kind).copied().ok_or("Não está rodando")?;
     std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Remove sequências de cor/estilo do terminal (ESC [ ... letra).
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for d in chars.by_ref() {
+                    if d.is_ascii_alphabetic() { break; }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// CPU e RAM do app e do agente (claude), lidos do `ps`. Barato: chamado a cada poucos segundos.
+#[derive(Serialize, Default)]
+struct ProcStat { cpu: f32, rss_mb: f32 }
+#[derive(Serialize, Default)]
+struct PerfStats { app: ProcStat, agent: Option<ProcStat> }
+
+#[tauri::command]
+fn perf_stats(state: State<'_, AppState>) -> Res<PerfStats> {
+    let me = std::process::id();
+    let agent = *state.agent_pid.lock().unwrap();
+    let pids: Vec<String> = std::iter::once(me).chain(agent).map(|p| p.to_string()).collect();
+    let out = std::process::Command::new("ps").args(["-o", "pid=,pcpu=,rss=", "-p", &pids.join(",")]).output().map_err(|e| e.to_string())?;
+    let mut st = PerfStats::default();
+    for l in String::from_utf8_lossy(&out.stdout).lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() < 3 { continue; }
+        let s = ProcStat { cpu: f[1].parse().unwrap_or(0.0), rss_mb: f[2].parse::<f32>().unwrap_or(0.0) / 1024.0 };
+        if f[0] == me.to_string() { st.app = s } else { st.agent = Some(s) }
+    }
+    Ok(st)
 }
 
 /// Abre um link http(s) no navegador padrão (ex.: o servidor local).
@@ -601,13 +644,34 @@ fn reveal_entry(state: State<'_, AppState>, path: String) -> Res<()> {
 }
 
 /// Apps abertos pelo Finder não herdam o PATH do shell (npx, cargo, claude somem).
+/// O PATH vem do shell interativo (`-i` lê o .zshrc, onde costumam ficar node, pnpm, nvm...),
+/// entre marcadores e com limite de 3 s para um .zshrc lento não travar a abertura.
 fn inherit_shell_path() {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    if let Ok(out) = std::process::Command::new(shell).args(["-l", "-c", "printf %s \"$PATH\""]).output() {
-        let path = String::from_utf8_lossy(&out.stdout).into_owned();
-        if !path.is_empty() {
-            std::env::set_var("PATH", path);
+    let run = |args: &[&str]| -> Option<String> {
+        let mut child = std::process::Command::new(&shell)
+            .args(args)
+            .env("TERM", "dumb")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if child.try_wait().ok()?.is_some() {
+                let out = child.wait_with_output().ok()?;
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                return text.split("__SAPO__").nth(1).map(str::to_owned).filter(|p| !p.is_empty());
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
+        let _ = child.kill();
+        None
+    };
+    let cmd = "printf '__SAPO__%s__SAPO__' \"$PATH\"";
+    if let Some(path) = run(&["-l", "-i", "-c", cmd]).or_else(|| run(&["-l", "-c", cmd])) {
+        std::env::set_var("PATH", path);
     }
 }
 
@@ -628,7 +692,7 @@ fn main() {
             open_project, refresh_tree, arch_sync, arch_load, arch_patch, read_file, read_image, initial_project,
             agent_send, agent_decide, agent_control,
             git_commit, git_push, task_start, task_stop, open_url,
-            write_file, create_entry, rename_entry, delete_entry, reveal_entry
+            write_file, create_entry, rename_entry, delete_entry, reveal_entry, perf_stats
         ])
         .run(tauri::generate_context!())
         .expect("falha ao iniciar o Senhor Sapo Code");
@@ -652,6 +716,11 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
         assert!(inside(&root, "link/x.txt").is_err());
+    }
+
+    #[test]
+    fn strips_terminal_colors_from_urls() {
+        assert_eq!(strip_ansi("\u{1b}[32m- Local:\u{1b}[39m http://localhost:3000\u{1b}[0m"), "- Local: http://localhost:3000");
     }
 
     #[test]

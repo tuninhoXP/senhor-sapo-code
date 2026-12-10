@@ -119,3 +119,39 @@ pub fn git_state(root: &Path) -> Option<GitState> {
     }
     Some(st)
 }
+
+/// Um pacote de monorepo: pasta e nome publicado (`@org/db`, nome do crate...).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Package {
+    pub dir: String,
+    pub name: String,
+}
+
+/// Pastas onde monorepos costumam guardar pacotes.
+pub const PACKAGE_ROOTS: &[&str] = &["apps", "packages", "crates", "services", "libs", "modules"];
+
+/// Pacotes de um monorepo (um nível abaixo de [`PACKAGE_ROOTS`]), lidos de package.json e Cargo.toml.
+pub fn packages(root: &Path) -> Vec<Package> {
+    let mut out = Vec::new();
+    for base in PACKAGE_ROOTS {
+        let Ok(entries) = std::fs::read_dir(root.join(base)) else { continue };
+        let mut dirs: Vec<_> = entries.flatten().filter(|e| e.path().is_dir()).collect();
+        dirs.sort_by_key(|e| e.file_name());
+        for e in dirs {
+            let dir = format!("{base}/{}", e.file_name().to_string_lossy());
+            let name = std::fs::read_to_string(e.path().join("package.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_owned))
+                .or_else(|| {
+                    let t = std::fs::read_to_string(e.path().join("Cargo.toml")).ok()?;
+                    t.lines()
+                        .find_map(|l| l.trim().strip_prefix("name").map(|r| r.trim_start_matches([' ', '=']).trim().trim_matches('"').to_owned()))
+                });
+            if let Some(name) = name {
+                out.push(Package { dir, name });
+            }
+        }
+    }
+    out
+}

@@ -128,6 +128,60 @@ fn external(spec: &str) -> Option<&'static (&'static str, &'static str, NodeKind
     })
 }
 
+/// Blocos com mais arquivos que isso são divididos pela próxima pasta.
+const SPLIT: usize = 60;
+/// Sub-blocos menores que isso voltam para o bloco pai.
+const MIN_SUB: usize = 3;
+const SOURCE_DIRS: &[&str] = &["src", "lib", "app", "pages", "source"];
+
+/// Decide o bloco de cada arquivo: a pasta do módulo e, se ele for grande demais,
+/// a pasta seguinte (pulando `src/`). Ex.: `apps/web/src/components/x.tsx` -> `apps/web/src/components`.
+pub fn group_files(files: &[String]) -> HashMap<String, String> {
+    let mut by_module: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+    for f in files {
+        by_module.entry(module_of(f)).or_default().push(f);
+    }
+    let mut out = HashMap::new();
+    for (module, fs) in by_module {
+        if fs.len() <= SPLIT || module == "(raiz)" {
+            for f in fs {
+                out.insert(f.clone(), module.clone());
+            }
+            continue;
+        }
+        let sub = |f: &str| -> String {
+            let rest: Vec<&str> = f.strip_prefix(&format!("{module}/")).unwrap_or(f).split('/').collect();
+            match rest.len() {
+                0..=1 => module.clone(),
+                2 if SOURCE_DIRS.contains(&rest[0]) => module.clone(),
+                _ if SOURCE_DIRS.contains(&rest[0]) => format!("{module}/{}/{}", rest[0], rest[1]),
+                _ => format!("{module}/{}", rest[0]),
+            }
+        };
+        let mut count: HashMap<String, usize> = HashMap::new();
+        for f in &fs {
+            *count.entry(sub(f)).or_default() += 1;
+        }
+        for f in fs {
+            let s = sub(f);
+            out.insert(f.clone(), if count[&s] < MIN_SUB { module.clone() } else { s });
+        }
+    }
+    out
+}
+
+/// O bloco que representa um pacote: o da própria pasta, ou o maior dentro dela.
+fn package_block(group: &HashMap<String, String>, dir: &str) -> Option<String> {
+    let mut count: HashMap<&String, usize> = HashMap::new();
+    for b in group.values().filter(|b| *b == dir || b.starts_with(&format!("{dir}/"))) {
+        *count.entry(b).or_default() += 1;
+    }
+    if count.keys().any(|b| *b == dir) {
+        return Some(dir.to_owned());
+    }
+    count.into_iter().max_by_key(|(b, n)| (*n, std::cmp::Reverse((*b).clone()))).map(|(b, _)| b.clone())
+}
+
 /// Monta o grafo de `root`, lendo até `limit` arquivos de código.
 pub fn build(root: &Path, limit: usize) -> Graph {
     let files: Vec<String> = crate::workspace::tree(root, 50_000)
@@ -141,6 +195,18 @@ pub fn build(root: &Path, limit: usize) -> Graph {
         .take(limit)
         .collect();
     let known: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    let group = group_files(&files);
+
+    // Pacotes do monorepo: `@org/db` (ou o crate `meu_core`) vira conexão com o bloco do pacote.
+    let pkgs: Vec<(String, String)> = crate::workspace::packages(root)
+        .into_iter()
+        .filter_map(|p| package_block(&group, &p.dir).map(|b| (p.name, b)))
+        .collect();
+    let pkg_of = |spec: &str| -> Option<&String> {
+        pkgs.iter()
+            .find(|(name, _)| spec == name || spec.starts_with(&format!("{name}/")) || spec == name.replace('-', "_"))
+            .map(|(_, b)| b)
+    };
 
     let mut modules: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut externals: BTreeMap<&str, &(&str, &str, NodeKind, &str)> = BTreeMap::new();
@@ -157,7 +223,7 @@ pub fn build(root: &Path, limit: usize) -> Graph {
     };
 
     for file in &files {
-        let module = module_of(file);
+        let module = group[file].clone();
         modules.entry(module.clone()).or_default().push(file.clone());
         let Ok(meta) = std::fs::metadata(root.join(file)) else { continue };
         if meta.len() > 512 * 1024 {
@@ -220,12 +286,18 @@ pub fn build(root: &Path, limit: usize) -> Graph {
         }
 
         for t in targets {
-            let tm = module_of(&t);
+            let tm = group[&t].clone();
             if tm != module {
                 *edges.entry((module.clone(), tm)).or_default() += 1;
             }
         }
         for spec in specs {
+            if let Some(b) = pkg_of(&spec) {
+                if *b != module {
+                    *edges.entry((module.clone(), b.clone())).or_default() += 1;
+                }
+                continue;
+            }
             if let Some(ext) = external(&spec) {
                 externals.insert(ext.1, ext);
                 *edges.entry((module.clone(), format!("ext:{}", ext.1))).or_default() += 1;

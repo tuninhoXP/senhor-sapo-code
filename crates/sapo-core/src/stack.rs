@@ -78,23 +78,28 @@ pub fn detect(root: &Path) -> Vec<Tech> {
         }
     };
 
-    for &(file, icon, name, kind) in FILES {
-        if root.join(file).exists() {
-            add(icon, name, kind, file);
+    // Raiz e cada pacote de um monorepo (apps/*, packages/*, crates/*...).
+    let mut dirs = vec![String::new()];
+    dirs.extend(crate::workspace::packages(root).into_iter().map(|p| p.dir));
+    for dir in &dirs {
+        let rel = |f: &str| if dir.is_empty() { f.to_owned() } else { format!("{dir}/{f}") };
+        for &(file, icon, name, kind) in FILES {
+            if root.join(rel(file)).exists() {
+                add(icon, name, kind, &rel(file));
+            }
         }
-    }
-
-    if let Ok(text) = fs::read_to_string(root.join("package.json")) {
-        add("nodedotjs", "Node.js", Kind::Stack, "package.json");
-        if let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&text) {
-            let has = |dep: &str| {
-                ["dependencies", "devDependencies"]
-                    .iter()
-                    .any(|k| pkg.get(k).and_then(|d| d.get(dep)).is_some())
-            };
-            for &(dep, icon, name, kind) in NPM {
-                if has(dep) {
-                    add(icon, name, kind, "package.json");
+        if let Ok(text) = fs::read_to_string(root.join(rel("package.json"))) {
+            add("nodedotjs", "Node.js", Kind::Stack, &rel("package.json"));
+            if let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&text) {
+                let has = |dep: &str| {
+                    ["dependencies", "devDependencies"]
+                        .iter()
+                        .any(|k| pkg.get(k).and_then(|d| d.get(dep)).is_some())
+                };
+                for &(dep, icon, name, kind) in NPM {
+                    if has(dep) {
+                        add(icon, name, kind, &rel("package.json"));
+                    }
                 }
             }
         }

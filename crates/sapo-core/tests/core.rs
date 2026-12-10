@@ -177,3 +177,27 @@ fn effort_goes_to_the_cli() {
     cfg.effort = Some("high".into());
     assert!(cfg.args().contains(&"--effort=high".to_string()));
 }
+
+#[test]
+fn monorepo_packages_split_and_connect() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let w = |f: &str, c: &str| { std::fs::create_dir_all(p.join(f).parent().unwrap()).unwrap(); std::fs::write(p.join(f), c).unwrap(); };
+    w("packages/db/package.json", r#"{"name":"@acme/db","dependencies":{"drizzle-orm":"1"}}"#);
+    w("packages/db/src/index.ts", "export const q = 1\n");
+    w("apps/web/package.json", r#"{"name":"@acme/web","dependencies":{"react":"19","@acme/db":"*"}}"#);
+    for i in 0..70 {
+        let area = if i < 40 { "components" } else { "hooks" };
+        w(&format!("apps/web/src/{area}/f{i}.tsx"), "import { q } from '@acme/db'\n");
+    }
+    w("apps/web/src/main.tsx", "import x from './components/f0'\n");
+
+    let g = sapo_core::graph::build(p, 10_000);
+    let ids: Vec<_> = g.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert!(ids.contains(&"apps/web/src/components") && ids.contains(&"apps/web/src/hooks"), "{ids:?}");
+    assert!(ids.contains(&"apps/web"), "arquivos soltos ficam no bloco do pacote: {ids:?}");
+    assert!(g.edges.iter().any(|e| e.from == "apps/web/src/components" && e.to == "packages/db"), "{:?}", g.edges);
+
+    let stack: Vec<_> = sapo_core::stack::detect(p).iter().map(|t| t.icon).collect();
+    assert!(stack.contains(&"react") && stack.contains(&"drizzle"), "{stack:?}");
+}

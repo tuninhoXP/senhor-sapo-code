@@ -11,6 +11,7 @@
   --del: #b8372d; --del-bg: rgba(225, 70, 60, .10);
   --code-bg: rgba(35, 33, 30, .045); --node: rgba(35, 33, 30, .055); --edge: rgba(35, 33, 30, .3);
   --claude: #d97757;
+  --frog: #5c9e2e; --frog-bg: rgba(110, 190, 60, .13);
   --card: #ffffff; --line: rgba(35, 33, 30, .09);
   --spring: cubic-bezier(.22, 1, .36, 1);
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
@@ -28,6 +29,7 @@
     --del: #ff8f86; --del-bg: rgba(255, 100, 90, .12);
     --code-bg: rgba(255, 255, 255, .05); --node: rgba(255, 255, 255, .065); --edge: rgba(255, 255, 255, .3);
     --card: #2a2b2f; --line: rgba(255, 255, 255, .09);
+    --frog: #a6e05f; --frog-bg: rgba(166, 224, 95, .12);
   }
 }
 
@@ -411,17 +413,20 @@ body[data-agent="working"] .agent-state, body[data-agent="starting"] .agent-stat
 .steps li.failed { color: var(--del); }
 .steps small { color: var(--fg-3); font: 10.5px var(--mono); }
 .rarch { flex: 1; min-height: 0; overflow-y: auto; }
-#archlist h6 { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-3); margin: 10px 0 3px; }
+#archlist h6 { display: flex; justify-content: space-between; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-3); margin: 10px 0 3px; }
 #archlist h6:first-child { margin-top: 2px; }
-.ab { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 8px; text-align: left; font-size: 12.5px; }
+.ab { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 7px 8px; border-radius: 9px; text-align: left; font-size: 12.5px; }
 .ab:hover { background: var(--hover); }
-.ab .ico { width: 14px; height: 14px; flex: none; }
+.ab .logos { display: flex; gap: 2px; flex: none; padding-top: 2px; } .ab .ico { width: 14px; height: 14px; flex: none; }
 .ab .ico-none { width: 6px; height: 6px; margin: 0 4px; border-radius: 50%; background: var(--fg-3); flex: none; }
-.ab .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ab .muted { font: 10.5px var(--mono); }
+.ab .txt { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.ab .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ab .nm small { color: var(--fg-3); font-weight: 400; }
+.ab .mt { color: var(--fg-3); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab .rs { color: var(--fg-2); font-size: 11px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .ab .gd { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex: none; }
-.ab.touched { background: var(--add-bg); box-shadow: inset 2px 0 0 var(--accent); }
-.ab.proposed { box-shadow: inset 0 0 0 1px var(--accent); border-style: dashed; }
+.ab.touched { background: var(--frog-bg); box-shadow: inset 2px 0 0 var(--frog); }
+.ab.proposed { box-shadow: inset 0 0 0 1px var(--frog); }
 .ab.proposed .nm::after { content: " · proposto"; color: var(--accent); font-size: 11px; }
 .ab.planned { opacity: .6; }
 .ab.missing .nm { text-decoration: line-through; color: var(--fg-3); }
@@ -446,3 +451,60 @@ button.mrow:hover { background: var(--hover); }
 .mrow.more span:last-child { color: var(--fg-3); }
 .mmore { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
 .mmore .mrow { font-size: 12.5px; color: var(--fg-2); }
+
+/* ---------- Firulas curtas (todas terminam sozinhas: nada em loop) ---------- */
+#archlist h6 span { font-weight: 400; }
+.ab.flash { animation: flash .9s ease-out 1; }
+@keyframes flash { 0% { background: color-mix(in srgb, var(--frog) 38%, transparent); } 100% { background: var(--frog-bg); } }
+.steps li.new { animation: stepin .25s ease-out 1; }
+@keyframes stepin { from { opacity: 0; transform: translateX(-4px); } }
+
+/* Sapo flutuando no arquivo que o agente cria ou edita */
+.tree { position: relative; }
+.tree-frog { position: absolute; top: 0; right: 6px; z-index: 2; display: flex; align-items: center; gap: 5px; height: 25px; padding: 0 7px 0 3px; border-radius: 99px;
+  background: linear-gradient(var(--frog-bg), var(--frog-bg)), var(--bg-2); box-shadow: 0 0 0 1px color-mix(in srgb, var(--frog) 35%, transparent), -10px 0 10px var(--bg-2); color: var(--frog); font-size: 10.5px; font-weight: 600; pointer-events: none; transition: transform .28s cubic-bezier(.3, 1.4, .5, 1); }
+.tree-frog img { width: 18px; height: 18px; object-fit: contain; }
+.tree-frog.hop img { animation: hop .45s ease-out 1; }
+@keyframes hop { 40% { transform: translateY(-5px) rotate(-8deg); } }
+.thinking img { transition: transform .2s; }
+body[data-agent="working"] .thinking span { color: var(--frog); }
+
+/* Card de plano na conversa (como o do Claude, no verde do sapo) */
+.plan { border-radius: 14px; background: var(--code-bg); box-shadow: inset 0 0 0 1px var(--line); padding: 10px 14px 12px; }
+.plan header { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-2); margin-bottom: 6px; }
+.plan header img { width: 18px; height: 18px; object-fit: contain; }
+.plan header small { margin-left: auto; font: 11px var(--mono); color: var(--frog); }
+.plan ol { list-style: none; padding: 0; display: grid; gap: 5px; }
+.plan li { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--fg-3); }
+.plan li i { width: 15px; height: 15px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1.5px var(--fg-3); }
+.plan li.pending i { box-shadow: none; border: 1.5px dashed var(--fg-3); }
+.plan li.running { color: var(--fg); }
+.plan li.running i { box-shadow: inset 0 0 0 1.5px var(--frog); background: radial-gradient(var(--frog) 32%, transparent 36%); }
+.plan li.done { color: var(--fg-2); }
+.plan li.done i { background: var(--frog); box-shadow: none; position: relative; }
+.plan li.done i::after { content: ""; position: absolute; left: 5px; top: 2.5px; width: 3.5px; height: 7px; border: solid var(--bg); border-width: 0 1.6px 1.6px 0; transform: rotate(45deg); }
+.plan li.failed { color: var(--del); }
+.plan li.failed i { background: var(--del); box-shadow: none; }
+
+/* Qualidade do chat */
+pre { position: relative; }
+button.copy { position: absolute; top: 6px; right: 6px; padding: 2px 8px; border-radius: 6px; font-size: 11px; color: var(--fg-2); background: var(--card); box-shadow: 0 0 0 1px var(--line); opacity: 0; transition: opacity .15s; }
+pre:hover > button.copy, .m-text:hover > button.copy-msg { opacity: 1; }
+.m-text { position: relative; }
+.m-text > button.copy-msg { position: static; display: inline-block; margin-top: 2px; }
+.m-meta { color: var(--fg-3); font-size: 11.5px; }
+.to-bottom { position: absolute; right: 8px; bottom: 8px; width: 30px; height: 30px; border-radius: 50%; background: var(--card); box-shadow: 0 0 0 1px var(--line), 0 6px 16px rgba(0,0,0,.2); color: var(--fg-2); z-index: 3; }
+.mention { position: absolute; bottom: 84px; width: min(420px, 90%) !important; padding: 5px; border-radius: 12px; z-index: 8; max-height: 260px; overflow-y: auto; }
+.mention button { display: block; width: 100%; text-align: left; padding: 5px 9px; border-radius: 7px; font: 12px var(--mono); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention button.on { background: var(--frog-bg); color: var(--fg); }
+
+/* Desempenho */
+.perf-grid { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 11.5px; }
+.perf-grid dt { color: var(--fg-3); }
+.perf-grid dd { margin: 0; font: 11.5px var(--mono); color: var(--fg-2); text-align: right; }
+
+/* Janela estreita: o chat nunca é esmagado; a sidebar direita sai primeiro. */
+@media (max-width: 980px) {
+  .app { grid-template-columns: 200px 1fr; }
+  .rside { display: none; }
+}

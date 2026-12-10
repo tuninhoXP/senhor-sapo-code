@@ -164,6 +164,11 @@ impl Session {
         self.events.recv().await
     }
 
+    /// Pid do processo `claude` (para estatísticas de CPU e RAM).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     /// Encerra o processo (a sessão pode ser retomada depois com `resume`).
     pub async fn shutdown(mut self) {
         drop(self.stdin);

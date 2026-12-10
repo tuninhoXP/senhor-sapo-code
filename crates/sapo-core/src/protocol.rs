@@ -25,7 +25,8 @@ pub enum Event {
     /// O `claude` pede permissão para usar uma ferramenta.
     Permission(PermissionRequest),
     /// Fim do turno.
-    Result { session_id: String, is_error: bool, cost_usd: Option<f64> },
+    /// `duration_ms` = turno inteiro; `api_ms` = tempo esperando a API (latência real do modelo).
+    Result { session_id: String, is_error: bool, cost_usd: Option<f64>, duration_ms: Option<u64>, api_ms: Option<u64> },
     /// Resposta a um `control_request` nosso. A do `initialize` traz os slash
     /// commands, os modelos disponíveis e a conta.
     ControlResponse { request_id: String, response: Value },
@@ -106,6 +107,8 @@ pub fn parse_line(line: &str) -> Vec<Event> {
             session_id: s(&v, "session_id"),
             is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
             cost_usd: v.get("total_cost_usd").and_then(Value::as_f64),
+            duration_ms: v.get("duration_ms").and_then(Value::as_u64),
+            api_ms: v.get("duration_api_ms").and_then(Value::as_u64),
         }],
         _ => vec![Event::Other(v)],
     }
