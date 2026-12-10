@@ -52,7 +52,7 @@ function moduleOf(path) {
 
 // ---------- painel contextual (Building / Architecture / Decision / arquivo) ----------
 // Sem abas: o chat ocupa o centro e o painel abre sozinho quando faz sentido.
-const PANEL_TITLE = { architecture: 'Arquitetura', decision: 'Decisão', skills: 'Skills', review: 'Revisar projeto' };
+const PANEL_TITLE = { architecture: 'Arquitetura', decision: 'Decisão', review: 'Revisar projeto' };
 let prevView = 'none';
 function go(view, manual = true) {
   if (view === S.view) return;
@@ -254,7 +254,6 @@ function litOrbs() {
 // ---------- mascote personalizável ----------
 const savedMascot = store.get('mascot');
 if (savedMascot) document.querySelectorAll('#mascot-img').forEach(i => i.src = savedMascot);
-$('#customize').onclick = () => $('#mascot-file').click();
 $('#mascot-file').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
   if (f.size > 1.5e6) return toast('Imagem grande demais (máx. 1,5 MB)');
@@ -312,9 +311,7 @@ listen('agent', ev => {
   if (kind === 'tool_result') return onToolResult(data);
   if (kind === 'permission') return onPermission(data);
   if (kind === 'result') {
-    const secs = S.turnStart ? Math.round((Date.now() - S.turnStart) / 1000) : null;
-    const bits = [secs != null ? `concluído em ${secs < 60 ? secs + ' s' : Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s'}` : 'concluído', data.cost_usd ? `US$ ${data.cost_usd.toFixed(2)} equivalente` : ''].filter(Boolean);
-    endLive(); addMsg('m-meta', esc(bits.join(' · ')));
+    endLive();
     return endTurn(data);
   }
 });
@@ -421,6 +418,7 @@ async function archSync() {
     const { arch, report } = await invoke('arch_sync');
     S.arch = arch;
     report.added.forEach(id => S.turn.added.add(id));
+    invoke('arch_insights').then(r => { S.insights = r; render('insights'); }).catch(() => {});
     render('arch', 'building');
   } catch (e) { toast(String(e)); }
   syncing = false;
@@ -717,6 +715,9 @@ R.building = () => {
   const running = tn.steps.findLast?.(s => s.status === 'running');
   $('#task').textContent = (doing?.active || doing?.content || running?.label || (working ? 'Pensando…' : 'Concluído')) + (S.todos.length ? ` · ${done}/${S.todos.length}` : '');
   $('#thinking-text').textContent = working ? (doing?.active || running?.label || 'pensando…') : document.body.classList.contains('just-done') ? 'Pronto!' : '';
+  // sapo dá um pulinho a cada passo novo (uma vez, sem loop)
+  const stepTxt = $('#thinking-text').textContent;
+  if (working && stepTxt !== R.building.last) { R.building.last = stepTxt; const fi = $('#mascot-img'); fi.classList.remove('hop'); void fi.offsetWidth; fi.classList.add('hop'); }
   const pitems = S.todos.length ? S.todos.map(t => ({ st: t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'running' : 'pending' }))
     : tn.steps.map(s => ({ st: s.failed && s.status !== 'running' ? 'failed' : s.status }));
   $('#rprog').innerHTML = pitems.length ? progressHtml(pitems) : '';
@@ -924,7 +925,10 @@ function mentionKey(e) {
 R.model = () => {
   // Antes do primeiro turno o claude ainda não disse o modelo: mostra o padrão da conta.
   const m = S.models.find(m => m.resolvedModel === S.modelId || m.value === S.model) || (!S.modelId && S.models.find(m => m.value === 'default'));
-  $('#mname').textContent = m ? m.displayName.replace(/\s*\(.*\)/, '') : (S.modelId || 'modelo').replace(/^claude-/, '');
+  // "Default" não diz nada: mostra o modelo real (da descrição "currently X" ou do id em uso).
+  const cur = m?.value === 'default' && (m.description || '').match(/(?:currently|atualmente)\s+([A-Za-z]+\s*[\d.]+)/i)?.[1];
+  const pretty = id => id.replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^./, c => c.toUpperCase());
+  $('#mname').textContent = cur || (m && m.value !== 'default' ? m.displayName.replace(/\s*\(.*\)/, '') : S.modelId ? pretty(S.modelId) : 'Padrão');
   if (S.effort) $('#mname').textContent += ` · ${EFFORT[S.effort] || S.effort}`;
 };
 // Seletor de modelo no estilo do Claude: principais primeiro, esforço, "mais modelos".
@@ -989,8 +993,10 @@ $('#pq').addEventListener('keydown', e => {
 });
 document.querySelectorAll('.shortcuts [data-filter]').forEach(b => b.onclick = () => openPalette(b.dataset.filter));
 function closeOverlays() { ['#palette', '#sheet', '#models'].forEach(s => $(s).classList.add('hidden')); hideCard(); }
+// "Clicou fora" pela posição: no WebKit nativo o alvo do evento nem sempre é o campo clicado.
+const inside = (sel, e) => [...document.querySelectorAll(sel)].some(el => { if (el.classList.contains('hidden')) return false; const r = el.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; });
 addEventListener('pointerdown', e => {
-  if (!e.target.closest('#palette, #sheet, #models, #model, .shortcuts, #actions')) closeOverlays();
+  if (!e.target.closest?.('#palette, #sheet, #models, #model, .shortcuts, #actions') && !inside('#palette, #sheet, #models', e)) closeOverlays();
   if (!e.target.closest('#ncard, .ab, #g-arch .b')) hideCard();
 });
 
@@ -1177,7 +1183,7 @@ window.sapo = { openFile: (p, isNew) => openFile(p, isNew), closePanel };
 $('#file-map').onclick = () => { const p = S.file; go('architecture'); setTimeout(() => focusFile(p), 300); };
 
 // ---------- git, servidor local e deploy ----------
-function sheet(html) { const s = $('#sheet'); s.innerHTML = html; s.classList.remove('hidden'); return s; }
+function sheet(html) { const s = $('#sheet'); if (!html.includes('id="log"')) s.classList.remove('wide'); s.innerHTML = html; s.classList.remove('hidden'); return s; }
 $('#a-commit').onclick = () => {
   const files = Object.entries(S.git?.files || {});
   const s = sheet(`<h3>Commitar ${files.length} arquivo(s)</h3>
@@ -1191,7 +1197,7 @@ $('#a-commit').onclick = () => {
     catch (e) { toast(String(e)); }
   };
   s.querySelector('#c-ok').onclick = ok;
-  s.querySelector('#cmsg').onkeydown = e => e.key === 'Enter' && ok();
+  s.querySelector('#cmsg').onkeydown = e => { if (e.key === 'Enter') ok(); };
 };
 $('#a-push').onclick = async () => {
   $('#a-push').classList.add('busy');
@@ -1213,8 +1219,9 @@ $('#a-deploy').onclick = async () => {
 };
 function showLog(kind) {
   const url = S.tasks[kind]?.url, running = !!S.tasks[kind];
+  $('#sheet').classList.add('wide');
   const s = sheet(`<h3>${kind === 'dev' ? 'Servidor local' : 'Deploy'}${running ? ' <span class="muted">rodando</span>' : ''}</h3><pre id="log"></pre>
-    <div class="decide-bar">${url ? `<button class="btn ghost press" id="l-open">Abrir ${esc(url)}</button>` : ''}${running ? '<button class="btn ghost press" id="l-stop">Parar</button>' : ''}<button class="btn primary press" id="l-close">Fechar</button></div>`);
+    <div class="decide-bar">${url ? `<button class="btn ghost press" id="l-open" title="${esc(url)}">Abrir no navegador</button>` : ''}${running ? '<button class="btn ghost press" id="l-stop">Parar</button>' : ''}<button class="btn primary press" id="l-close">Fechar</button></div>`);
   s.querySelector('#l-close').onclick = closeOverlays;
   s.querySelector('#l-open')?.addEventListener('click', () => invoke('open_url', { url }));
   s.querySelector('#l-stop')?.addEventListener('click', () => { invoke('task_stop', { kind }).catch(e => toast(String(e))); closeOverlays(); });
@@ -1408,7 +1415,7 @@ $('#open').onclick = () => {
   const list = JSON.parse(store.get('recent-projects') || '[]').filter(p => p !== S.root);
   const s = sheet(`<h3>Abrir projeto</h3><div class="chat-list">${list.length ? '' : '<p class="muted">Nenhum projeto recente.</p>'}${list.map(p => `<button class="press" data-p="${esc(p)}"><span>${esc(p.split('/').pop())}</span><small>${esc(p.replace(/^\/Users\/[^/]+/, '~'))}</small></button>`).join('')}</div>
     <div class="decide-bar"><button class="btn ghost press" id="new-project">Criar projeto…</button><button class="btn primary press" id="open-other">Abrir outra pasta…</button></div>`);
-  s.querySelector('#new-project').onclick = () => { closeOverlays(); createProject(); };
+  s.querySelector('#new-project').onclick = e => { e.stopPropagation(); createProject(); };
   s.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { closeOverlays(); openProject(b.dataset.p); });
   s.querySelector('#open-other').onclick = () => { closeOverlays(); openProject(); };
 };
@@ -1437,18 +1444,6 @@ function skillBadge(name) {
   const slug = skillIcon(name);
   return slug && COLORS[slug] ? `<span class="ico" style="--m:url(icons/${slug}.svg);background:${readable(COLORS[slug])}"></span>` : `<span class="sk-letter">${esc(name.replace(/^[^a-z]*/i, '')[0] || '?').toUpperCase()}</span>`;
 }
-function drawSkills() {
-  const q = $('#skill-q').value.toLowerCase();
-  const list = S.commands.filter(c => !c.builtin && (!q || c.name.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q)));
-  $('#skill-grid').innerHTML = list.map(c => `<button class="skill press" data-n="${esc(c.name)}">${skillBadge(c.name)}<b>${esc(c.name)}</b><span>${esc(clip(c.desc, 110))}</span><small>${esc(c.origin.replace(/[()]/g, ''))}</small></button>`).join('')
-    || `<p class="muted">${S.commands.length ? 'Nenhuma skill encontrada.' : 'As skills aparecem quando o agente acordar.'}</p>`;
-}
-$('#open-skills').onclick = () => { go(S.view === 'skills' ? 'none' : 'skills'); drawSkills(); $('#skill-q').focus(); };
-$('#skill-q').addEventListener('input', drawSkills);
-$('#skill-grid').addEventListener('click', e => {
-  const b = e.target.closest('.skill'); if (!b) return;
-  go('none'); ask.value = `/${b.dataset.n} `; ask.focus(); grow();
-});
 // Quando o agente usa uma skill, o sapo anuncia (animação curta, termina sozinha).
 function skillPop(name) {
   const el = $('#skill-pop');
@@ -1517,6 +1512,15 @@ async function createProject() {
     catch (e) { toast(String(e)); }
   };
   s.querySelector('#np-ok').onclick = ok;
-  s.querySelector('#np-name').onkeydown = e => e.key === 'Enter' && ok();
-  s.querySelector('#np-name').focus();
+  s.querySelector('#np-name').onkeydown = e => { if (e.key === 'Enter') ok(); };
+  const inp = s.querySelector('#np-name'); requestAnimationFrame(() => { inp.focus(); inp.select(); });
 }
+
+// ---------- skills de arquitetura (regras de system design em Rust, zero tokens) ----------
+const RULE_ICON = { cycle: '↻', layer: '⇅', hub: '◎', large: '▦' };
+R.insights = () => {
+  const list = S.insights || [];
+  $('#insights').innerHTML = list.length ? list.slice(0, 6).map(i => `<button class="ins ${i.level} press" data-b="${esc(i.blocks[0])}" title="${esc(i.detail)}"><i>${RULE_ICON[i.rule] || '•'}</i><span><b>${esc(i.title)}</b><small>${esc(i.detail)}</small></span></button>`).join('')
+    : (S.arch ? '<p class="ins-ok">✓ Nenhum problema de arquitetura encontrado</p>' : '');
+  $('#insights').querySelectorAll('.ins').forEach(b => b.onclick = () => { go('architecture'); flashIds = new Set([b.dataset.b]); render('archlist'); });
+};

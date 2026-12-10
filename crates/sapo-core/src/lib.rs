@@ -5,6 +5,7 @@
 //! - [`stack`]: detecção da stack e da infra do projeto, sem gastar token.
 
 pub mod arch;
+pub mod insights;
 pub mod graph;
 pub mod history;
 pub mod protocol;

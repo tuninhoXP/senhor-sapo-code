@@ -123,6 +123,12 @@ fn arch_load(state: State<'_, AppState>) -> Res<Option<arch::Architecture>> {
     Ok(arch::load(&root(&state)?))
 }
 
+/// Regras de system design sobre a arquitetura salva (ciclos, camadas, hubs, blocos grandes).
+#[tauri::command]
+fn arch_insights(state: State<'_, AppState>) -> Res<Vec<sapo_core::insights::Insight>> {
+    Ok(arch::load(&root(&state)?).map(|a| sapo_core::insights::analyze(&a)).unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 struct Patch {
     id: String,
@@ -510,9 +516,7 @@ async fn task_start(app: AppHandle, state: State<'_, AppState>, kind: String) ->
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(raw)) = lines.next_line().await {
                 let line = strip_ansi(&raw); // sem códigos de cor: a URL sai limpa
-                let url = ["http://localhost", "http://127.0.0.1", "https://"]
-                    .iter()
-                    .find_map(|p| line.find(p).map(|i| line[i..].split_whitespace().next().unwrap_or("").trim_end_matches(['/', ',', ')']).to_owned()));
+                let url = local_url(&line);
                 let _ = app.emit("task", json!({"kind": kind, "line": line, "url": url}));
             }
         });
@@ -733,6 +737,14 @@ async fn perf_stats(state: State<'_, AppState>, url: Option<String>) -> Res<Serv
 }
 
 /// GET simples na URL local: tempo até a primeira linha da resposta e o código HTTP.
+/// Só o endereço local do servidor (nunca links de documentação que aparecem no log).
+fn local_url(line: &str) -> Option<String> {
+    ["http://localhost", "http://127.0.0.1", "http://0.0.0.0", "https://localhost", "https://127.0.0.1"].iter().find_map(|p| {
+        let u = line[line.find(p)?..].split_whitespace().next()?.trim_end_matches(['/', ',', ')']);
+        Some(u.replace("0.0.0.0", "localhost"))
+    })
+}
+
 /// Só localhost/127.0.0.1 (nunca sai da máquina); limite de 2 s.
 fn http_probe(url: &str) -> Option<(u64, u16)> {
     use std::io::{BufRead, BufReader, Write};
@@ -908,7 +920,7 @@ fn main() {
             agent_send, agent_decide, agent_control,
             git_commit, git_push, task_start, task_stop, open_url,
             write_file, create_entry, rename_entry, delete_entry, reveal_entry, perf_stats,
-            sessions_list, session_load, agent_resume, git_diff, create_project
+            sessions_list, session_load, agent_resume, git_diff, create_project, arch_insights
         ])
         .run(tauri::generate_context!())
         .expect("falha ao iniciar o Senhor Sapo Code");
@@ -949,6 +961,12 @@ mod tests {
         });
         let (_, status) = http_probe(&format!("http://localhost:{port}/")).unwrap();
         assert_eq!(status, 204);
+    }
+
+    #[test]
+    fn only_local_server_urls() {
+        assert_eq!(local_url("  ➜  Local:   http://localhost:5173/").as_deref(), Some("http://localhost:5173"));
+        assert_eq!(local_url("Consider: https://rolldown.rs/reference/OutputOptions.codeSplitting"), None);
     }
 
     #[test]

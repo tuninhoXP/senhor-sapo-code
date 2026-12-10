@@ -22,7 +22,7 @@ pub struct Note {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Block {
     pub id: String,
     pub name: String,
@@ -45,7 +45,7 @@ pub struct Block {
     pub decisions: Vec<Note>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Link {
     pub from: String,
     pub to: String,
