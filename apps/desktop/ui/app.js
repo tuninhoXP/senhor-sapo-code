@@ -57,9 +57,11 @@ function go(view, manual = true) {
   if (view === S.view) return;
   if (S.view === 'file') { S.file = null; document.querySelector('.row.sel')?.classList.remove('sel'); }
   S.view = view; if (manual) S.manual = true;
-  const swap = () => { document.body.dataset.view = view; render('seg', view); };
-  document.startViewTransition && !reduced.matches ? document.startViewTransition(swap) : swap();
-  if (view === 'architecture') { archSync(); render('arch'); }
+  // Troca instantânea: sem foto da página (view transition) nem animação de entrada.
+  document.body.dataset.view = view; render('seg', view);
+  // A arquitetura só é recalculada quando o projeto muda (abrir, fim de turno, arquivos novos),
+  // nunca na troca de aba.
+  if (view === 'architecture') { if (!S.arch) archSync(); render('arch'); }
   if (view === 'building') render('building');
 }
 $('#seg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (v) go(v); });
@@ -480,7 +482,8 @@ class GraphView {
     for (const b of blocks) {
       seen.add(b.id);
       let g = this.nodes.get(b.id);
-      if (!g) { g = this.makeBlock(b); this.bg.append(g); this.nodes.set(b.id, g); }
+      // Só anima blocos que surgem depois do primeiro desenho (ex.: o agente criou um módulo).
+      if (!g) { g = this.makeBlock(b, this.fitted); this.bg.append(g); this.nodes.set(b.id, g); }
       if (!this.dragging) this.pos.set(b.id, { x: b.x, y: b.y });
       const p = this.pos.get(b.id);
       g.setAttribute('transform', `translate(${p.x} ${p.y})`); g.style.setProperty('--t', `translate(${p.x}px, ${p.y}px)`);
@@ -495,9 +498,9 @@ class GraphView {
     this.drawEdges();
     if (!this.fitted && blocks.length && this.host.clientHeight) this.fit();
   }
-  makeBlock(b) {
-    const g = sv('g', { class: 'b enter' }); g.dataset.id = b.id;
-    setTimeout(() => g.classList.remove('enter'), 700);
+  makeBlock(b, animate) {
+    const g = sv('g', { class: animate ? 'b enter' : 'b' }); g.dataset.id = b.id;
+    if (animate) setTimeout(() => g.classList.remove('enter'), 700);
     g.append(sv('rect', { class: 'card', width: BW, height: BH, rx: 14 }));
     g.append(sv('rect', { class: 'tile', x: 12, y: 15, width: 34, height: 34, rx: 10 }));
     g.append(sv('g', { class: 'logos' }));
@@ -1070,4 +1073,31 @@ render('seg', 'idle', 'building', 'decision', 'git');
   const arg = await invoke('initial_project').catch(() => null);
   const last = arg || store.get('last-project');
   if (last) openProject(last);
+})();
+
+// ---------- medidor de desempenho (⌘⇧F) ----------
+// Mede no motor real (WebKit no app): quadros por segundo, pior quadro e quadros longos (>50 ms).
+(() => {
+  // Não fica salvo: o próprio medidor roda a cada quadro e não deve ficar ligado sem querer.
+  let on = false, el = null, raf = 0;
+  const frames = []; let long = 0, last = 0;
+  function loop(t) {
+    if (last) { const d = t - last; frames.push([t, d]); if (d > 50) long++; }
+    last = t;
+    while (frames.length && t - frames[0][0] > 1000) frames.shift();
+    if (frames.length && (!loop.next || t > loop.next)) {
+      loop.next = t + 250;
+      const worst = Math.max(...frames.map(f => f[1]));
+      el.textContent = `${frames.length} fps · pior ${worst.toFixed(0)} ms · longos ${long}`;
+      el.dataset.bad = worst > 34 ? '1' : '';
+    }
+    raf = requestAnimationFrame(loop);
+  }
+  function set(v) {
+    on = v;
+    if (on) { el ||= document.body.appendChild(h('div', 'perf-hud')); el.hidden = false; long = 0; last = 0; raf = requestAnimationFrame(loop); }
+    else { cancelAnimationFrame(raf); if (el) el.hidden = true; }
+  }
+  addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); set(!on); } });
+  window.__perfReset = () => { long = 0; };
 })();
