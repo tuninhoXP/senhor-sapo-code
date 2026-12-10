@@ -69,7 +69,10 @@ pub fn parse_line(line: &str) -> Vec<Event> {
             session_id: s(&v, "session_id"),
             model: v.get("model").and_then(Value::as_str).map(str::to_owned),
         }],
-        Some("assistant") | Some("user") => {
+        Some(role @ ("assistant" | "user")) => {
+            // Texto com papel "user" vindo do claude é contexto injetado (conteúdo de skills,
+            // lembretes): nunca é fala do usuário, que o app já mostra sozinho.
+            let is_user = role == "user";
             let blocks = v.pointer("/message/content").cloned().unwrap_or(Value::Null);
             let Some(blocks) = blocks.as_array() else {
                 return vec![Event::Other(v)];
@@ -77,6 +80,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
             blocks
                 .iter()
                 .filter_map(|b| match b.get("type").and_then(Value::as_str) {
+                    Some("text") if is_user => None,
                     Some("text") => Some(Event::Text { text: s(b, "text") }),
                     Some("tool_use") => Some(Event::ToolUse {
                         id: s(b, "id"),

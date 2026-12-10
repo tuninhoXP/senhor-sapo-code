@@ -12,8 +12,8 @@
 .composer { align-items: flex-end; gap: 8px; }
 .composer textarea { min-height: var(--ctl-h); padding: 6px 0; }
 
-.composer .model,
-.composer .pmode,
+.cbar .model,
+.cbar .pmode,
 .composer .send {
   height: var(--ctl-h);
   border-radius: var(--ctl-r);
@@ -24,17 +24,17 @@
   transition: color .12s, background-color .12s;
 }
 
-.composer .model {
+.cbar .model {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 0 10px;
   font-size: 12px; line-height: 1;
   background: var(--code-bg);
   max-width: 180px;
 }
-.composer .model .claude-ico { flex: none; width: 14px; height: 14px; }
-.composer #mname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cbar .model .claude-ico { flex: none; width: 14px; height: 14px; }
+.cbar #mname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
-.composer .pmode {
+.cbar .pmode {
   -webkit-appearance: none; appearance: none;
   padding: 0 26px 0 10px;
   font: inherit; font-size: 12px; line-height: var(--ctl-h);
@@ -44,9 +44,9 @@
   max-width: 170px;
   text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
 }
-.composer .pmode:hover { background-color: var(--hover); color: var(--fg); }
-.composer .pmode:focus-visible,
-.composer .model:focus-visible,
+.cbar .pmode:hover { background-color: var(--hover); color: var(--fg); }
+.cbar .pmode:focus-visible,
+.cbar .model:focus-visible,
 .composer .send:focus-visible { outline: 0; box-shadow: 0 0 0 2px var(--accent); }
 
 .composer .send { width: var(--ctl-h); }
@@ -112,3 +112,22 @@
 .sheet.wide { width: min(720px, 90vw); margin-left: calc(min(720px, 90vw) / -2); }
 .sheet .decide-bar .btn { white-space: nowrap; }
 .sheet input { -webkit-user-select: text; user-select: text; }
+
+/* Composer: só texto + enviar; modelo e modo pequenos, fora da caixa (como no Claude) */
+.composer { flex-direction: row; align-items: flex-end; padding: 8px 8px 8px 14px; }
+.composer textarea { min-height: 36px; }
+.cbar { display: flex; align-items: center; gap: 2px; padding: 4px 8px 0; }
+.cbar .model, .cbar .pmode { height: 24px; padding: 0 6px; font-size: 11.5px; color: var(--fg-3); background-color: transparent; border-radius: 6px; box-shadow: none; }
+.cbar .model:hover, .cbar .pmode:hover { color: var(--fg); background-color: var(--hover); }
+.cbar .model .claude-ico { width: 11px; height: 11px; }
+.cbar .pmode { padding-right: 18px; background-position: right 4px center; }
+
+/* Linha de status do sapo (estilo "Tinkering…") */
+.frogline { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; font-size: 12.5px; color: var(--fg-3); min-width: 0; }
+.frogline img { width: 18px; height: 18px; animation: hop .6s cubic-bezier(.3,1.5,.5,1) 1; }
+.frogline .fw { color: var(--frog); font-weight: 600; flex: none; }
+.frogline .fw.in { animation: wordin .3s ease-out 1; }
+@keyframes wordin { from { opacity: 0; transform: translateY(3px); } }
+.frogline .fs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frogline .ft { flex: none; font-variant-numeric: tabular-nums; }
+.typing .tw, .typing .ts { display: none; }

@@ -85,20 +85,18 @@
     </section>
     <div class="dock">
       <div class="permission glass hidden" id="perm"></div>
+      <div class="frogline hidden" id="frogline"><img src="mascote-sapo.webp" alt=""><span class="fw"></span><span class="fs"></span><span class="ft"></span></div>
       <form class="composer glass" id="composer">
         <textarea id="ask" rows="1" placeholder="Como posso ajudar no seu projeto?" autocomplete="off" spellcheck="false"></textarea>
-        <div class="crow">
-        <button type="button" class="model press" id="model" title="Trocar modelo (/model)"><span class="claude-ico"></span><span id="mname">modelo</span></button>
+        <button class="send press" id="send" aria-label="Enviar"><svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg></button>
+      </form>
+      <div class="cbar"><button type="button" class="model press" id="model" title="Trocar modelo (/model)"><span class="claude-ico"></span><span id="mname">modelo</span></button>
         <select class="pmode" id="pmode" title="Quando o agente pede permissão">
           <option value="default">Perguntar sempre</option>
           <option value="acceptEdits" selected>Aceitar edições</option>
           <option value="auto">Automático</option>
           <option value="plan">Só planejar</option>
-        </select>
-        <span class="grow"></span>
-        <button class="send press" id="send" aria-label="Enviar"><svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg></button>
-        </div>
-      </form>
+        </select></div>
       <div class="popover glass hidden" id="models"></div>
     </div>
   </main>

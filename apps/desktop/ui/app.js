@@ -403,7 +403,7 @@ function endTurn() {
     flashIds = new Set(S.turn.blocks); render('archlist');
     if (patches.length) invoke('arch_patch', { patches }).then(a => { S.arch = a; render('arch'); }).catch(() => {});
   });
-  endLive(); render('building');
+  endLive(); hideTyping(); render('building');
   // comemoração curta do sapo no topo da sidebar (some junto com o "pensando")
   const fi = $('#mascot-img'); fi.classList.remove('cheer'); void fi.offsetWidth; fi.classList.add('cheer');
   document.body.classList.add('just-done'); $('#thinking-text').textContent = 'Pronto!';
@@ -715,6 +715,7 @@ R.building = () => {
   const running = tn.steps.findLast?.(s => s.status === 'running');
   $('#task').textContent = (doing?.active || doing?.content || running?.label || (working ? 'Pensando…' : 'Concluído')) + (S.todos.length ? ` · ${done}/${S.todos.length}` : '');
   $('#thinking-text').textContent = working ? (doing?.active || running?.label || 'pensando…') : document.body.classList.contains('just-done') ? 'Pronto!' : '';
+  if (working && !statusTimer) { statusTimer = 1; frogStatus(); } if (!working) { clearTimeout(statusTimer); statusTimer = null; $('#frogline').classList.add('hidden'); }
   // sapo dá um pulinho a cada passo novo (uma vez, sem loop)
   const stepTxt = $('#thinking-text').textContent;
   if (working && stepTxt !== R.building.last) { R.building.last = stepTxt; const fi = $('#mascot-img'); fi.classList.remove('hop'); void fi.offsetWidth; fi.classList.add('hop'); }
@@ -868,7 +869,8 @@ async function send(text) {
   // Novo pedido = novo recorte no Building (a arquitetura persistente continua).
   S.dismissed = false;
   if (S.agent !== 'working') { S.turn = newTurn(); stepOfTool.clear(); S.todos = []; R.building.n = 0; S.turnStart = Date.now(); S.ttft = null; render('building'); }
-  try { await invoke('agent_send', { text }); } catch (e) { toast(String(e)); }
+  showTyping();
+  try { await invoke('agent_send', { text }); } catch (e) { hideTyping(); toast(String(e)); }
 }
 $('#composer').addEventListener('submit', e => {
   e.preventDefault();
@@ -1011,7 +1013,7 @@ function md(src) {
   let i = 0;
   while (i < L.length) {
     const l = L[i]; let m;
-    if (/^\s*```/.test(l)) { const buf = []; i++; while (i < L.length && !/^\s*```/.test(L[i])) buf.push(L[i++]); i++; out.push(`<pre><button class="copy" title="Copiar">Copiar</button><code>${esc(buf.join('\n'))}</code></pre>`); continue; }
+    if (/^\s*```/.test(l)) { const buf = []; i++; while (i < L.length && !/^\s*```/.test(L[i])) buf.push(L[i++]); i++; out.push(`<pre><button class="copy" title="Copiar"><svg viewBox="0 0 20 20"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg></button><code>${esc(buf.join('\n'))}</code></pre>`); continue; }
     if ((m = l.match(/^(#{1,6})\s+(.*)/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
     if (LIST.test(l)) {
       const ordered = /^\s*\d/.test(l), items = [];
@@ -1036,7 +1038,7 @@ function md(src) {
 }
 async function copyText(t, btn) {
   try { await navigator.clipboard.writeText(t); } catch { const x = h('textarea'); x.value = t; document.body.append(x); x.select(); document.execCommand('copy'); x.remove(); }
-  if (btn) { const o = btn.textContent; btn.textContent = 'Copiado'; setTimeout(() => btn.textContent = o, 1200); }
+  if (btn) { const o = btn.innerHTML; btn.innerHTML = '<svg viewBox="0 0 20 20"><path d="M5 10.5l3 3 7-7"/></svg>'; btn.classList.add('done'); setTimeout(() => { btn.innerHTML = o; btn.classList.remove('done'); }, 1200); }
 }
 document.addEventListener('click', e => {
   const c = e.target.closest('button.copy'); if (!c) return;
@@ -1060,7 +1062,32 @@ function append(el) {
   while (clist.childElementCount > 200) clist.firstElementChild.remove();
   stick(); return el;
 }
+// Bolha "digitando…" até chegar o primeiro texto/ferramenta do agente.
+let typingEl = null;
+const FROG_WORDS = ['Coaxando', 'Pulando entre arquivos', 'Pegando moscas', 'Mergulhando no código', 'Saltitando', 'Afiando a língua', 'Meditando na vitória-régia', 'Girinando ideias', 'Espiando o lago', 'Esquentando ao sol', 'Contando nenúfares', 'Ribbitando'];
+function showTyping() {
+  hideTyping();
+  typingEl = h('div', 'typing', '<i></i><i></i><i></i><span class="tw"></span><span class="ts"></span>'); bot().append(typingEl); stick();
+}
+function hideTyping() { typingEl?.remove(); typingEl = null; }
+// Linha de status do sapo (como o "Tinkering…" do Claude): palavra de sapo + o passo real + segundos.
+// Atualiza 1x/s só enquanto o agente trabalha; nada roda parado.
+let statusTimer = null;
+function frogStatus() {
+  clearTimeout(statusTimer);
+  const el = $('#frogline'); if (S.agent !== 'working') { el.classList.add('hidden'); return; }
+  const secs = Math.max(0, Math.round((Date.now() - (S.turnStart || Date.now())) / 1000));
+  const word = FROG_WORDS[Math.floor(secs / 4) % FROG_WORDS.length];
+  const step = $('#thinking-text').textContent;
+  el.classList.remove('hidden');
+  el.querySelector('.fw').textContent = word + '…';
+  el.querySelector('.fs').textContent = step && step !== 'pensando…' ? step : '';
+  el.querySelector('.ft').textContent = secs < 60 ? secs + ' s' : Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s';
+  if (secs % 4 === 0) { const w = el.querySelector('.fw'); w.classList.remove('in'); void w.offsetWidth; w.classList.add('in'); }
+  statusTimer = setTimeout(frogStatus, 1000);
+}
 function addMsg(cls, html) {
+  if (cls !== 'm-user') hideTyping();
   if (cls === 'm-user') { botBody = null; return append(h('div', 'm-user', html)); }
   const el = h('div', cls, html); bot().append(el); stick(); return el;
 }
@@ -1133,10 +1160,11 @@ function toolDone(el, name, text, isError) {
 let live = null, liveRaf = 0;
 function liveText(t) {
   if (!live) live = { el: addMsg('m-text live', ''), text: '' };
+  hideTyping();
   live.text += t;
   if (!liveRaf) liveRaf = requestAnimationFrame(() => { liveRaf = 0; if (live) { live.el.textContent = live.text; stick(); } });
 }
-const COPY_BTN = '<button class="copy copy-msg" title="Copiar resposta">Copiar</button>';
+const COPY_BTN = '<button class="copy copy-msg" title="Copiar resposta"><svg viewBox="0 0 20 20"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg></button>';
 function finalText(text) {
   if (live) { live.el.className = 'm-text'; live.el.innerHTML = md(text) + COPY_BTN; live.el.dataset.md = text; live = null; }
   else { const el = addMsg('m-text', md(text) + COPY_BTN); el.dataset.md = text; }
