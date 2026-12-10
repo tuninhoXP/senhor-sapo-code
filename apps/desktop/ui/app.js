@@ -105,6 +105,9 @@ async function openProject(path) {
     $('#convo-list').replaceChildren(); $('#convo').classList.remove('has'); live = null; botBody = null;
     render('tree', 'git', 'stack', 'building', 'decision', 'panel', 'convo');
     archSync();
+    rememberProject(p.root);
+    const lastId = store.get('last-session:' + p.root);
+    if (lastId) restoreSession(lastId, true);
   } catch (e) { toast(String(e)); }
 }
 $('#open').onclick = () => openProject();
@@ -293,7 +296,7 @@ listen('agent', ev => {
   const { kind, data } = ev;
   if (kind === 'status') { setAgent(data); return render('building'); }
   if (kind === 'error') return toast(data);
-  if (kind === 'init') { S.modelId = data.model; return render('model'); }
+  if (kind === 'init') { S.modelId = data.model; if (S.root && data.session_id) store.set('last-session:' + S.root, data.session_id); return render('model'); }
   if (kind === 'control_response') {
     if (data.request_id === 'sapo-init') {
       S.commands = (data.response?.commands || []).map(c => ({ name: c.name, desc: c.description || '', hint: c.argumentHint || '' }));
@@ -1094,6 +1097,7 @@ async function openFile(path, isNew = false, refresh = false) {
   const g = S.git?.files?.[path];
   $('#file-stat').innerHTML = g ? `${g.added ? `<span class="a">+${g.added}</span>` : ''}${g.deleted ? `<span class="d">−${g.deleted}</span>` : ''}` : '';
   $('#file-preview').classList.toggle('hidden', !MD.test(path)); $('#file-preview').textContent = 'Prévia';
+  S.diff = false; $('#file-diff').textContent = 'Diff'; $('#file-diff').classList.toggle('hidden', !g || IMG.test(path));
   const body = $('#file-body');
   try {
     if (IMG.test(path)) {
@@ -1294,3 +1298,80 @@ pmode.onchange = () => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); toggle(e.altKey ? 'r' : 'l'); }
   });
 })();
+
+// ---------- conversas salvas (lidas do claude pelo Rust) ----------
+function clearChat() {
+  $('#convo-list').replaceChildren(); $('#convo').classList.remove('has'); live = null; botBody = null;
+  S.turn = newTurn(); stepOfTool.clear(); S.todos = []; render('building', 'convo');
+}
+// Mostra a conversa salva e faz o próximo pedido continuar nela (--resume). Zero token.
+async function restoreSession(id, quiet = false) {
+  try {
+    const msgs = await invoke('session_load', { id });
+    if (!msgs.length) return;
+    clearChat();
+    for (const m of msgs) {
+      if (m.role === 'user') addMsg('m-user', esc(m.text));
+      else if (m.role === 'assistant') { const el = addMsg('m-text', md(m.text) + COPY_BTN); el.dataset.md = m.text; }
+      else { const [name, target] = m.text.split('\t'); const el = addTool(name, '', { description: target }); el.querySelector('.st').className = 'st ok'; }
+    }
+    addMsg('m-meta', 'conversa anterior · o próximo pedido continua daqui');
+    await invoke('agent_resume', { id });
+    store.set('last-session:' + S.root, id);
+    stick(true);
+  } catch (e) { if (!quiet) toast(String(e)); }
+}
+async function newChat() {
+  if (S.agent === 'working') return toast('Espere o agente terminar (⌘. interrompe)');
+  clearChat(); store.set('last-session:' + S.root, '');
+  try { await invoke('agent_resume', { id: null }); } catch (e) { toast(String(e)); }
+  ask.focus();
+}
+const agoS = t => { const d = Date.now() / 1000 - t; return d < 3600 ? `${Math.max(1, Math.round(d / 60))} min` : d < 86400 ? `${Math.round(d / 3600)} h` : `${Math.round(d / 86400)} d`; };
+$('#open-chats').onclick = async () => {
+  if (!S.root) return toast('Abra um projeto primeiro');
+  let list = []; try { list = await invoke('sessions_list'); } catch (e) { return toast(String(e)); }
+  const cur = store.get('last-session:' + S.root);
+  const s = sheet(`<h3>Conversas deste projeto</h3>
+    <div class="chat-list">${list.map(c => `<button class="press${c.id === cur ? ' on' : ''}" data-id="${esc(c.id)}"><span>${esc(c.title)}</span><small>${agoS(c.modified)}</small></button>`).join('') || '<p class="muted">Nenhuma conversa salva ainda.</p>'}</div>
+    <div class="decide-bar"><button class="btn primary press" id="chat-new">Nova conversa</button></div>`);
+  s.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { closeOverlays(); restoreSession(b.dataset.id); });
+  s.querySelector('#chat-new').onclick = () => { closeOverlays(); newChat(); };
+};
+addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newChat(); }
+  // ⌘. interrompe o agente
+  if ((e.metaKey || e.ctrlKey) && e.key === '.' && S.agent === 'working') { e.preventDefault(); invoke('agent_control', { requestId: 'int-' + Date.now(), request: { subtype: 'interrupt' } }); toast('Interrompendo…'); }
+});
+listen('tray-new-chat', () => newChat());
+// Instância única: abrir o app de novo com uma pasta abre aquele projeto aqui.
+listen('open-project', path => openProject(path));
+
+// ---------- projetos recentes ----------
+function rememberProject(root) {
+  const list = JSON.parse(store.get('recent-projects') || '[]').filter(p => p !== root);
+  list.unshift(root); store.set('recent-projects', JSON.stringify(list.slice(0, 8)));
+}
+$('#open').onclick = () => {
+  const list = JSON.parse(store.get('recent-projects') || '[]').filter(p => p !== S.root);
+  if (!list.length) return openProject();
+  const s = sheet(`<h3>Abrir projeto</h3><div class="chat-list">${list.map(p => `<button class="press" data-p="${esc(p)}"><span>${esc(p.split('/').pop())}</span><small>${esc(p.replace(/^\/Users\/[^/]+/, '~'))}</small></button>`).join('')}</div>
+    <div class="decide-bar"><button class="btn primary press" id="open-other">Abrir outra pasta…</button></div>`);
+  s.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { closeOverlays(); openProject(b.dataset.p); });
+  s.querySelector('#open-other').onclick = () => { closeOverlays(); openProject(); };
+};
+
+// ---------- diff do arquivo aberto (git, sem token) ----------
+$('#file-diff').onclick = async () => {
+  const body = $('#file-body'), ed = body.querySelector('.fo-body');
+  S.diff = !S.diff; $('#file-diff').textContent = S.diff ? 'Editar' : 'Diff';
+  body.querySelector('.diffview')?.remove();
+  if (ed) ed.hidden = S.diff;
+  if (!S.diff) return;
+  try {
+    const text = await invoke('git_diff', { path: S.file });
+    const rows = text.split('\n').filter(l => !/^(diff --git|index |--- |\+\+\+ |new file mode)/.test(l))
+      .map(l => `<div class="${l.startsWith('@@') ? 'hunk' : l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : ''}">${esc(l) || ' '}</div>`).join('');
+    body.insertAdjacentHTML('beforeend', `<div class="diffview">${rows || '<p class="muted">Sem mudanças em relação ao último commit.</p>'}</div>`);
+  } catch (e) { body.insertAdjacentHTML('beforeend', `<p class="empty diffview">${esc(String(e))}</p>`); }
+};

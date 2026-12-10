@@ -347,7 +347,7 @@ body[data-view="file"] #s-file { display: flex; flex-direction: column; }
 @media (max-width: 1100px) {
   .agent-state span { display: none; }
   .graph-legend { display: none; }
-  .app { grid-template-columns: 210px 1fr 250px; }
+  .app { grid-template-columns: min(var(--w-left, 248px), 210px) 1fr min(var(--w-right, 300px), 250px); }
   .state { padding-left: 16px; padding-right: 16px; }
   .convo { width: calc(100% - 40px); }
   .dock { padding-left: 16px; padding-right: 16px; }
@@ -505,13 +505,15 @@ pre:hover > button.copy, .m-text:hover > button.copy-msg { opacity: 1; }
 
 /* Janela estreita: o chat nunca é esmagado; a sidebar direita sai primeiro. */
 @media (max-width: 980px) {
-  .app { grid-template-columns: 200px 1fr; }
+  .app { grid-template-columns: min(var(--w-left, 248px), 200px) 1fr; }
+  .grip-r { display: none; }
   .rside { display: none; }
 }
 
 /* Sidebars arrastáveis até sumir: as alças ficam na janela (sobrevivem à sidebar recolhida). */
 .app { position: relative; }
-.grip { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 30; cursor: col-resize; }
+.grip { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 20; cursor: col-resize; }
+body:not([data-view="none"]) .grip { display: none; }
 .grip-l { left: calc(var(--w-left, 248px) - 4px); } .grip-r { right: calc(var(--w-right, 300px) - 4px); }
 .sidebar, .rside { min-width: 0; overflow: hidden; }
 body.collapsed-l .sidebar, body.collapsed-r .rside { visibility: hidden; padding: 0; box-shadow: none; }
@@ -525,3 +527,16 @@ body.resizing-x, body.resizing-x * { cursor: col-resize !important; user-select:
 .pf-hint { font-size: 11.5px; }
 .perf-grid dd.warn { color: var(--warn); } .perf-grid dd.bad { color: var(--del); }
 #pf-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Listas de conversas e projetos recentes */
+.chat-list { display: grid; gap: 2px; max-height: 50vh; overflow-y: auto; }
+.chat-list button { display: flex; align-items: baseline; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; }
+.chat-list button:hover, .chat-list button.on { background: var(--hover); }
+.chat-list button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.chat-list button small { color: var(--fg-3); font: 11px var(--mono); flex: none; }
+/* Diff */
+.diffview { height: 100%; overflow: auto; font: 12px/1.6 var(--mono); background: var(--code-bg); border-radius: 10px; padding: 8px 0; user-select: text; }
+.diffview div { padding: 0 14px; white-space: pre; }
+.diffview .add { background: var(--add-bg); color: var(--add); }
+.diffview .del { background: var(--del-bg); color: var(--del); }
+.diffview .hunk { color: var(--fg-3); margin-top: 6px; }

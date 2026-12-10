@@ -41,6 +41,8 @@ struct AppState {
 
 enum Cmd {
     Warm,
+    /// Continua uma conversa salva (`Some(id)`) ou começa uma nova (`None`).
+    Resume(Option<String>),
     Send(String),
     Decide(String, PermissionDecision),
     Control(String, Value),
@@ -287,6 +289,10 @@ fn ensure_agent(app: &AppHandle, state: &State<AppState>, root: &Path) -> mpsc::
 }
 
 fn status(app: &AppHandle, s: &str) {
+    if let Some(item) = app.try_state::<TrayStatus>() {
+        let label = match s { "working" => "Trabalhando…", "starting" => "Acordando…", "ready" => "Pronto", _ => "Dormindo" };
+        let _ = item.0.set_text(format!("Senhor Sapo · {label}"));
+    }
     let _ = app.emit("agent", json!({"kind": "status", "data": s}));
 }
 
@@ -320,6 +326,12 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
         tokio::select! {
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break };
+                if let Cmd::Resume(id) = &cmd {
+                    session_id = id.clone();
+                    if let Some(s) = session.take() { s.shutdown().await; }
+                    busy = false; pending.clear(); status(&app, "sleeping");
+                    continue;
+                }
                 // Esforço só entra na abertura do claude: guarda e reinicia a sessão (o --resume mantém a conversa).
                 if let Cmd::Control(_, req) = &cmd {
                     if req.get("subtype").and_then(Value::as_str) == Some("sapo_set_effort") {
@@ -347,7 +359,7 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
                 }
                 let s = session.as_mut().unwrap();
                 let r = match cmd {
-                    Cmd::Warm => Ok(()),
+                    Cmd::Warm | Cmd::Resume(_) => Ok(()),
                     Cmd::Send(text) => { busy = true; status(&app, "working"); s.send(&text).await }
                     Cmd::Decide(id, d) => match pending.remove(&id) {
                         // "Sempre": aplica as sugestões que o próprio claude mandou no pedido.
@@ -379,7 +391,7 @@ async fn run_agent(app: AppHandle, root: PathBuf, mut rx: mpsc::Receiver<Cmd>) {
                         match &ev {
                             Event::Init { session_id: id, .. } => session_id = Some(id.clone()),
                             Event::Permission(req) => { pending.insert(req.request_id.clone(), req.clone()); }
-                            Event::Result { .. } => { busy = false; status(&app, "ready"); }
+                            Event::Result { is_error, .. } => { busy = false; status(&app, "ready"); notify_done(&app, *is_error); }
                             _ => {}
                         }
                         let _ = app.emit("agent", trim(serde_json::to_value(&ev).unwrap_or_default()));
@@ -518,6 +530,128 @@ fn task_stop(state: State<'_, AppState>, kind: String) -> Res<()> {
     let pid = state.tasks.lock().unwrap().get(&kind).copied().ok_or("Não está rodando")?;
     std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+// ---------- conversas salvas (lidas do próprio claude) ----------
+
+#[tauri::command]
+async fn sessions_list(state: State<'_, AppState>) -> Res<Vec<sapo_core::history::SessionInfo>> {
+    let r = root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || sapo_core::history::list(&r, 30)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn session_load(state: State<'_, AppState>, id: String) -> Res<Vec<sapo_core::history::Msg>> {
+    let r = root(&state)?;
+    if !sapo_core::history::valid_id(&id) {
+        return Err("Sessão inválida".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || sapo_core::history::load(&r, &id, 200)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn agent_resume(app: AppHandle, state: State<'_, AppState>, id: Option<String>) -> Res<()> {
+    let r = root(&state)?;
+    if id.as_deref().is_some_and(|i| !sapo_core::history::valid_id(i)) {
+        return Err("Sessão inválida".into());
+    }
+    ensure_agent(&app, &state, &r).send(Cmd::Resume(id)).await.map_err(|e| e.to_string())
+}
+
+/// Diff do arquivo contra o último commit (arquivo novo: tudo como adicionado).
+#[tauri::command]
+async fn git_diff(state: State<'_, AppState>, path: String) -> Res<String> {
+    let r = root(&state)?;
+    inside(&r, &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = std::process::Command::new("git").current_dir(&r).args(["diff", "--no-color", "HEAD", "--", &path]).output().map_err(|e| e.to_string())?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if text.trim().is_empty() {
+            // não rastreado: compara com vazio (o git sai com código 1 quando há diferença)
+            let out = std::process::Command::new("git").current_dir(&r).args(["diff", "--no-color", "--no-index", "/dev/null", &path]).output().map_err(|e| e.to_string())?;
+            text = String::from_utf8_lossy(&out.stdout).into_owned();
+        }
+        text.truncate(text.floor_char_boundary(400_000));
+        Ok(text)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------- barra de menus, aviso de fim ----------
+
+struct TrayStatus(tauri::menu::MenuItem<tauri::Wry>);
+
+/// Ícone "template" da barra de menus a partir do mascote: o corpo vira silhueta e o que é
+/// escuro (óculos, olhos) vira recorte. O macOS pinta de branco/preto conforme o tema.
+fn frog_template() -> Option<tauri::image::Image<'static>> {
+    let src = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")).ok()?;
+    let (w, h, px) = (src.width() as usize, src.height() as usize, src.rgba());
+    const S: usize = 44; // 22 pt @2x
+    let mut out = vec![0u8; S * S * 4];
+    for y in 0..S {
+        for x in 0..S {
+            let (x0, x1, y0, y1) = (x * w / S, (x + 1) * w / S, y * h / S, (y + 1) * h / S);
+            let (mut a, mut n) = (0u32, 0u32);
+            for sy in y0..y1.max(y0 + 1) {
+                for sx in x0..x1.max(x0 + 1) {
+                    let i = (sy * w + sx) * 4;
+                    let lum = (px[i] as u32 * 3 + px[i + 1] as u32 * 6 + px[i + 2] as u32) / 10;
+                    // verde do corpo opaco = pinta; escuro (óculos/olhos) ou transparente = vazio
+                    if px[i + 3] > 128 && lum > 90 { a += 255 }
+                    n += 1;
+                }
+            }
+            out[(y * S + x) * 4 + 3] = (a / n.max(1)) as u8;
+        }
+    }
+    Some(tauri::image::Image::new_owned(out, S as u32, S as u32))
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::TrayIconBuilder;
+    let status_item = MenuItem::with_id(app, "status", "Senhor Sapo · Dormindo", false, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Mostrar janela", true, None::<&str>)?;
+    let new_chat = MenuItem::with_id(app, "new", "Nova conversa", true, Some("CmdOrCtrl+N"))?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit = PredefinedMenuItem::quit(app, Some("Sair do Senhor Sapo"))?;
+    let menu = Menu::with_items(app, &[&status_item, &sep, &show, &new_chat, &sep2, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("sapo").menu(&menu).show_menu_on_left_click(true).tooltip("Senhor Sapo Code");
+    if let Some(icon) = frog_template() {
+        tray = tray.icon_templated(icon);
+    }
+    tray.on_menu_event(|app, ev| match ev.id().as_ref() {
+        "show" => show_main(app),
+        "new" => { show_main(app); let _ = app.emit("tray-new-chat", ()); }
+        _ => {}
+    })
+    .build(app)?;
+    app.manage(TrayStatus(status_item));
+    Ok(())
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Fim do turno com a janela em segundo plano: notificação do macOS e o ícone pula no Dock.
+fn notify_done(app: &AppHandle, failed: bool) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    if w.is_focused().unwrap_or(true) {
+        return;
+    }
+    let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder()
+        .title("Senhor Sapo Code")
+        .body(if failed { "O agente parou com erro." } else { "O agente terminou." })
+        .show();
 }
 
 /// Remove sequências de cor/estilo do terminal (ESC [ ... letra).
@@ -720,6 +854,15 @@ fn inherit_shell_path() {
 fn main() {
     inherit_shell_path();
     tauri::Builder::default()
+        // Instância única: abrir de novo só traz a janela (e abre a pasta passada, se houver).
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            show_main(app);
+            if let Some(dir) = args.iter().skip(1).find(|a| Path::new(a).is_dir()) {
+                let _ = app.emit("open-project", dir.clone());
+            }
+        }))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .setup(|app| {
@@ -728,13 +871,15 @@ fn main() {
                 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial};
                 let _ = apply_vibrancy(&w, NSVisualEffectMaterial::Sidebar, None, None);
             }
+            setup_tray(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             open_project, refresh_tree, arch_sync, arch_load, arch_patch, read_file, read_image, initial_project,
             agent_send, agent_decide, agent_control,
             git_commit, git_push, task_start, task_stop, open_url,
-            write_file, create_entry, rename_entry, delete_entry, reveal_entry, perf_stats
+            write_file, create_entry, rename_entry, delete_entry, reveal_entry, perf_stats,
+            sessions_list, session_load, agent_resume, git_diff
         ])
         .run(tauri::generate_context!())
         .expect("falha ao iniciar o Senhor Sapo Code");

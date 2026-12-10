@@ -6,6 +6,7 @@
 <title>Senhor Sapo Code</title>
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="fileops.css">
+<link rel="stylesheet" href="ui-polish.css">
 </head>
 <body data-view="none" data-agent="sleeping">
 <div class="app">
@@ -25,6 +26,7 @@
       <button class="act press" id="a-deploy" title="Deploy"><svg viewBox="0 0 20 20"><path d="M10 2.5c3 2 4 5 4 8l-2 2H8l-2-2c0-3 1-6 4-8z"/><circle cx="10" cy="8" r="1.3"/><path d="M8 14.5l-1 3M12 14.5l1 3"/></svg></button>
     </div>
     <nav class="shortcuts">
+      <button class="press" id="open-chats"><svg viewBox="0 0 20 20"><path d="M4 5.5h12v7H9l-3 2.5v-2.5H4z"/></svg>Conversas <kbd>⌘N nova</kbd></button>
       <button class="press" id="open-arch"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="6" height="5" rx="1.5"/><rect x="11.5" y="11.5" width="6" height="5" rx="1.5"/><path d="M8.5 6h3a2 2 0 0 1 2 2v3.5"/></svg>Arquitetura <kbd>⌘2</kbd></button>
       <button class="press" data-filter="memory"><svg viewBox="0 0 20 20"><path d="M10 3l7 3.5-7 3.5-7-3.5z"/><path d="M3 10l7 3.5 7-3.5"/><path d="M3 13.5L10 17l7-3.5"/></svg>Memória</button>
       <button class="press" data-filter="schedule"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.5 2"/></svg>Agendados</button>
@@ -40,6 +42,7 @@
     <section class="panel" id="panel">
       <header class="panel-head">
         <strong id="panel-title"></strong><span class="stat" id="file-stat"></span><span class="file-state" id="file-state"></span>
+        <button class="btn ghost press hidden" id="file-diff">Diff</button>
         <button class="btn ghost press hidden" id="file-preview">Prévia</button>
         <button class="btn ghost press hidden" id="file-map">Ver no mapa</button>
         <button class="icon-btn press" id="panel-close" title="Fechar (Esc)"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>

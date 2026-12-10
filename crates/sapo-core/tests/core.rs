@@ -203,3 +203,28 @@ fn monorepo_packages_split_and_connect() {
     let stack: Vec<_> = sapo_core::stack::detect(p).iter().map(|t| t.icon).collect();
     assert!(stack.contains(&"react") && stack.contains(&"drizzle"), "{stack:?}");
 }
+
+#[test]
+fn reads_saved_conversations() {
+    use sapo_core::history::*;
+    assert_eq!(
+        project_dir(std::path::Path::new("/h"), std::path::Path::new("/Users/a/Projetos de Código/Koomp")),
+        std::path::PathBuf::from("/h/.claude/projects/-Users-a-Projetos-de-C-digo-Koomp")
+    );
+    assert!(valid_id("7d2cdbe2-3b32-4528-8690-2e90b3bedc1c") && !valid_id("../x") && !valid_id(""));
+
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("abc-123.jsonl");
+    std::fs::write(&f, [
+        r#"{"type":"user","message":{"role":"user","content":"<system-reminder>ignorar</system-reminder>"}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"cria a api"}]}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Feito."},{"type":"tool_use","name":"Write","input":{"file_path":"src/a.ts"}}]}}"#,
+        r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"subagente"}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}"#,
+    ].join("\n")).unwrap();
+    let msgs = load_file(&f, 50);
+    assert_eq!(msgs.iter().map(|m| m.role).collect::<Vec<_>>(), ["user", "assistant", "tool"]);
+    assert_eq!(msgs[2].text, "Write\tsrc/a.ts");
+    let list = list_in(dir.path(), 10);
+    assert_eq!((list[0].id.as_str(), list[0].title.as_str()), ("abc-123", "cria a api"));
+}

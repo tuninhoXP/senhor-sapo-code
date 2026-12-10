@@ -6,6 +6,7 @@
 
 pub mod arch;
 pub mod graph;
+pub mod history;
 pub mod protocol;
 pub mod session;
 pub mod stack;

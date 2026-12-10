@@ -1,0 +1,91 @@
+/* Polimento visual (agente de UI). Carregado depois do styles.css: só sobrescreve aparência. */
+/* Regras: sem filter/backdrop-filter, sem animação infinita, transições só em cor/fundo/opacidade. */
+
+:root {
+  --ctl-h: 32px;
+  --ctl-r: 10px;
+  /* seta própria (chevron simples) para selects; cinza neutro legível nos dois temas */
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+/* ---------- Composer: modelo, modo de permissão e enviar com a mesma caixa ---------- */
+.composer { align-items: flex-end; gap: 8px; }
+.composer textarea { min-height: var(--ctl-h); padding: 6px 0; }
+
+.composer .model,
+.composer .pmode,
+.composer .send {
+  height: var(--ctl-h);
+  border-radius: var(--ctl-r);
+  flex: none;
+  align-self: flex-end;
+  margin: 0;
+  box-sizing: border-box;
+  transition: color .12s, background-color .12s;
+}
+
+.composer .model {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 0 10px;
+  font-size: 12px; line-height: 1;
+  background: var(--code-bg);
+  max-width: 180px;
+}
+.composer .model .claude-ico { flex: none; width: 14px; height: 14px; }
+.composer #mname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+.composer .pmode {
+  -webkit-appearance: none; appearance: none;
+  padding: 0 26px 0 10px;
+  font: inherit; font-size: 12px; line-height: var(--ctl-h);
+  color: var(--fg-2);
+  background: var(--code-bg) var(--chev) no-repeat right 10px center / 9px 6px;
+  border: 0; outline: 0;
+  max-width: 170px;
+  text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+}
+.composer .pmode:hover { background-color: var(--hover); color: var(--fg); }
+.composer .pmode:focus-visible,
+.composer .model:focus-visible,
+.composer .send:focus-visible { outline: 0; box-shadow: 0 0 0 2px var(--accent); }
+
+.composer .send { width: var(--ctl-h); }
+
+/* ---------- Popover de modelos: select de esforço sem aparência nativa ---------- */
+.mrow.effort select {
+  -webkit-appearance: none; appearance: none;
+  height: 26px; padding: 0 22px 0 8px; line-height: 26px;
+  font-size: 12px;
+  background: var(--code-bg) var(--chev) no-repeat right 8px center / 8px 5px;
+}
+.mrow { min-height: 32px; }
+.mrow .badge-def { line-height: 16px; }
+#models small { margin-top: 1px; line-height: 1.35; }
+
+/* ---------- Sidebar direita ---------- */
+.rhead { gap: 6px; }
+.rhead > button { height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; }
+.rsec h5 { min-height: 18px; line-height: 18px; }
+.rsec h5 .link { line-height: 18px; }
+.ab { align-items: flex-start; }
+.ab .logos { padding-top: 1px; min-height: 16px; align-items: center; }
+.ab .ico-none { margin-top: 5px; }
+.ab .gd { margin-top: 6px; }
+.ab .nm { line-height: 16px; }
+.perf-grid { align-items: baseline; font-variant-numeric: tabular-nums; }
+
+/* ---------- Sidebar esquerda ---------- */
+.actions-bar .act { transition: color .12s, background-color .12s; }
+.shortcuts button { min-height: 30px; line-height: 1.2; }
+.shortcuts svg { flex: none; }
+.tree .row { min-height: 24px; line-height: 18px; }
+.row .fi, .row .caret { flex: none; }
+.row .name { min-width: 0; }
+
+/* ---------- Popovers / cartões ---------- */
+.node-card .links button { line-height: 18px; }
+.node-card .tag { line-height: 14px; }
+.permission { align-items: center; }
+.permission button { height: var(--ctl-h); padding: 0 12px; border-radius: var(--ctl-r); white-space: nowrap; flex: none; }
+.mention button, .mention li { min-height: 28px; display: flex; align-items: center; gap: 8px; }
+.mention span, .mention code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
