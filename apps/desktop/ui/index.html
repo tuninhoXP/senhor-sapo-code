@@ -23,7 +23,6 @@
       <button class="act press" id="a-dev" title="Subir servidor local"><svg viewBox="0 0 20 20"><path d="M7 5.5v9l7-4.5z"/></svg></button>
       <button class="act press" id="a-deploy" title="Deploy"><svg viewBox="0 0 20 20"><path d="M10 2.5c3 2 4 5 4 8l-2 2H8l-2-2c0-3 1-6 4-8z"/><circle cx="10" cy="8" r="1.3"/><path d="M8 14.5l-1 3M12 14.5l1 3"/></svg></button>
     </div>
-    <div class="stackbar" id="stackbar" aria-label="Stack do projeto"></div>
     <nav class="shortcuts">
       <button class="press" id="open-arch"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="6" height="5" rx="1.5"/><rect x="11.5" y="11.5" width="6" height="5" rx="1.5"/><path d="M8.5 6h3a2 2 0 0 1 2 2v3.5"/></svg>Arquitetura <kbd>⌘2</kbd></button>
       <button class="press" data-filter="memory"><svg viewBox="0 0 20 20"><path d="M10 3l7 3.5-7 3.5-7-3.5z"/><path d="M3 10l7 3.5 7-3.5"/><path d="M3 13.5L10 17l7-3.5"/></svg>Memória</button>
@@ -34,12 +33,9 @@
   </aside>
 
   <main class="center">
-    <header class="topbar" data-tauri-drag-region>
-      <button class="thinking press" id="thinking" title="Ver o que está sendo construído"><img id="mascot-img" src="mascote-sapo.webp" alt="Senhor Sapo"><span id="thinking-text">pensando…</span></button>
-      <span class="agent-state" id="astate"><i></i><span>dormindo</span></span>
-    </header>
+    <header class="topbar" data-tauri-drag-region></header>
 
-    <!-- Painel contextual: abre sozinho (Building, Decision, arquivo) ou pelo botão Arquitetura. -->
+    <!-- Painel contextual no centro: Decision, arquivo e o mapa completo (sob demanda). -->
     <section class="panel" id="panel">
       <header class="panel-head">
         <strong id="panel-title"></strong><span class="stat" id="file-stat"></span>
@@ -47,39 +43,19 @@
         <button class="icon-btn press" id="panel-close" title="Fechar (Esc)"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
       </header>
       <section class="states">
-      <!-- BUILDING -->
-      <div class="state canvas-state" id="s-building">
-        <div class="build-head">
-          <img class="mini-mascot" src="mascote-sapo.webp" alt="">
-          <div class="task"><strong id="task">Nada sendo construído agora</strong>
-            <div class="progress" id="progress"><i id="prog"></i></div></div>
-          <span class="muted" id="prog-label"></span>
-        </div>
-        <svg class="graph" id="g-build"></svg>
-        <p class="canvas-note hidden" id="build-note"></p>
-        <div class="build-foot">
-          <div class="chips" id="deps"></div>
-          <div class="tests" id="tests"></div>
-          <ol class="timeline" id="timeline"></ol>
-        </div>
-        <p class="empty" id="build-empty">Quando o agente começar, os blocos que ele está construindo aparecem aqui, com as conexões, as dependências e os testes, conforme acontecem.</p>
-      </div>
-
       <!-- ARCHITECTURE -->
       <div class="state canvas-state" id="s-architecture">
         <svg class="graph" id="g-arch"></svg>
         <div class="canvas-bar">
           <div class="seg small" id="level"><button data-l="modules" class="press on">Módulos</button><button data-l="system" class="press">Sistema</button></div>
           <button class="icon-btn press" id="fit" title="Enquadrar tudo"><svg viewBox="0 0 20 20"><path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4"/></svg></button>
-          <button class="btn ghost press hidden" id="review"></button>
         </div>
         <div class="graph-legend">
-          <span><i class="l-active"></i>em construção</span><span><i class="l-proposed"></i>proposto</span><span><i class="l-planned"></i>planejado</span><span><i class="l-git"></i>mudou no git</span>
+          <span><i class="l-active"></i>alterado no último pedido</span><span><i class="l-proposed"></i>proposto</span><span><i class="l-planned"></i>planejado</span><span><i class="l-git"></i>mudou no git</span>
           <span class="muted">arraste blocos para organizar · role para zoom</span>
         </div>
         <p class="empty" id="arch-empty"></p>
       </div>
-      <div class="popover node-card glass hidden" id="ncard"></div>
 
       <!-- ARQUIVO -->
       <div class="state" id="s-file">
@@ -108,6 +84,29 @@
       <div class="popover glass hidden" id="models"></div>
     </div>
   </main>
+
+  <!-- Sidebar direita: fixa e sempre montada. Atualiza no fim de cada resposta, sem animação. -->
+  <aside class="rside" id="rside">
+    <header class="rhead" data-tauri-drag-region>
+      <button class="thinking" id="thinking" title="O agente está trabalhando"><img id="mascot-img" src="mascote-sapo.webp" alt="Senhor Sapo"><span id="thinking-text">pensando…</span></button>
+      <span class="agent-state" id="astate"><i></i><span>dormindo</span></span>
+    </header>
+    <section class="rsec">
+      <h5>Stack</h5>
+      <div class="stackbar" id="stackbar" aria-label="Stack do projeto"></div>
+    </section>
+    <section class="rsec hidden" id="rbuild">
+      <h5 id="rbuild-title">Construindo</h5>
+      <p class="rtask" id="task"></p>
+      <ol class="steps" id="timeline"></ol>
+      <div class="chips" id="deps"></div>
+      <div class="tests" id="tests"></div>
+    </section>
+    <section class="rsec rarch">
+      <h5>Arquitetura <button class="link press hidden" id="review"></button><button class="link press" id="open-map" title="Abrir o mapa completo (⌘2)">mapa</button></h5>
+      <div id="archlist"></div>
+    </section>
+  </aside>
 </div>
 
 <div class="palette glass hidden" id="palette">
@@ -115,6 +114,7 @@
   <div id="plist"></div>
 </div>
 <div class="sheet glass hidden" id="sheet"></div>
+<div class="node-card glass hidden" id="ncard"></div>
 <div class="toast glass" id="toast"></div>
 <div class="tooltip glass" id="tip"></div>
 <input type="file" id="mascot-file" accept="image/*" hidden>

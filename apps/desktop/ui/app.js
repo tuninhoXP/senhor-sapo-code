@@ -52,7 +52,7 @@ function moduleOf(path) {
 
 // ---------- painel contextual (Building / Architecture / Decision / arquivo) ----------
 // Sem abas: o chat ocupa o centro e o painel abre sozinho quando faz sentido.
-const PANEL_TITLE = { building: 'Construindo', architecture: 'Arquitetura', decision: 'Decisão' };
+const PANEL_TITLE = { architecture: 'Arquitetura', decision: 'Decisão' };
 let prevView = 'none';
 function go(view, manual = true) {
   if (view === S.view) return;
@@ -60,14 +60,12 @@ function go(view, manual = true) {
   S.view = view; if (manual) S.manual = true;
   document.body.dataset.view = view; render('panel');
   if (view === 'architecture') { if (!S.arch) archSync(); render('arch'); }
-  if (view === 'building') render('building');
 }
 function closePanel() { S.dismissed = S.agent === 'working'; go('none'); }
 $('#panel-close').onclick = closePanel;
-$('#open-arch').onclick = () => go(S.view === 'architecture' ? 'none' : 'architecture');
-$('#thinking').onclick = () => go('building');
+$('#open-arch').onclick = $('#open-map').onclick = () => go(S.view === 'architecture' ? 'none' : 'architecture');
 addEventListener('keydown', e => {
-  const k = { '1': 'building', '2': 'architecture', '3': 'decision' }[e.key];
+  const k = { '2': 'architecture', '3': 'decision' }[e.key];
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && k) { e.preventDefault(); go(S.view === k ? 'none' : k); }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(''); }
   if (e.key === 'Escape') {
@@ -95,7 +93,7 @@ async function openProject(path) {
     const p = await invoke('open_project', { path });
     Object.assign(S, { root: p.root, tree: p.tree, git: p.git, stack: p.stack, dev: p.dev, deploy: p.deploy, arch: null,
       files: new Map(), turn: newTurn(), todos: [], decisions: [], msgs: [] });
-    Gb.fitted = Ga.fitted = false;
+    Ga.fitted = false;
     store.set('last-project', p.root);
     $('#pname').textContent = p.name;
     $('#convo-list').replaceChildren(); $('#convo').classList.remove('has'); live = null; botBody = null;
@@ -169,8 +167,8 @@ R.git = () => {
 };
 function focusFile(path) {
   const b = blockOfFile(path); if (!b) return;
-  if (S.view !== 'architecture' && S.view !== 'building') go('architecture');
-  (S.view === 'building' ? Gb : Ga).select(b.id);
+  if (S.view !== 'architecture') go('architecture');
+  Ga.select(b.id);
 }
 
 listen('fs', ({ paths, git }) => {
@@ -179,7 +177,7 @@ listen('fs', ({ paths, git }) => {
   if (paths.some(p => p.path.startsWith('.sapo/'))) archLoad();
   if (S.file && paths.some(p => p.path === S.file)) openFile(S.file, true);
   const structural = paths.some(p => !p.path.startsWith('.sapo/') && (!p.exists || (p.path && !known.has(p.path)) || p.path === ''));
-  if (structural) { refreshTree(); archSyncSoon(); }
+  if (structural) refreshTree(); // a arquitetura só é recalculada no fim de cada resposta
 });
 let treeTimer = 0;
 function refreshTree() { clearTimeout(treeTimer); treeTimer = setTimeout(async () => { S.tree = await invoke('refresh_tree'); render('tree'); }, 250); }
@@ -317,7 +315,6 @@ function onToolUse({ id, name, input }) {
       S.turn.blocks.add(b); S.turn.files.set(path, op);
       const known = S.arch?.blocks.some(x => x.id === b);
       step((op === 'create' && !known ? 'new:' : 'edit:') + b, (op === 'create' && !known ? 'Criando ' : 'Alterando ') + blockName(b), id);
-      if (op === 'create') archSyncSoon(1800);
     }
   } else if (name === 'Bash') {
     const cmd = input.command || '';
@@ -331,9 +328,7 @@ function onToolUse({ id, name, input }) {
   else if (name === 'TodoWrite') S.todos = (input.todos || []).map(x => ({ content: x.content, status: x.status, active: x.activeForm }));
   S.tools.set(id, t);
   if (name !== 'TodoWrite') t.msg = addTool(name, path, input);
-  // Abre o Building sozinho quando o agente começa a mexer em código (respeita se você fechou).
-  if (!S.dismissed && S.view === 'none' && name !== 'AskUserQuestion' && t.kind !== 'other' && !(t.kind === 'file' && S.files.get(t.ref)?.op === 'read')) go('building', false);
-  render('building', 'git', 'arch'); litOrbs();
+  render('building', 'git'); // a arquitetura só muda no fim da resposta
 }
 
 function onToolResult({ tool_use_id, content, is_error }) {
@@ -349,7 +344,7 @@ function onToolResult({ tool_use_id, content, is_error }) {
     t.ref.note = [pass && `${pass[1]} ok`, fail && `${fail[1]} falharam`].filter(Boolean).join(' · ');
   }
   if (is_error && st && /^(test|deps|cmd:)/.test(st.key)) st.failed = true;
-  render('building', 'arch');
+  render('building');
 }
 
 function endTurn() {
@@ -383,7 +378,6 @@ async function archSync() {
   } catch (e) { toast(String(e)); }
   syncing = false;
 }
-function archSyncSoon(ms = 2000) { clearTimeout(syncTimer); syncTimer = setTimeout(archSync, ms); }
 async function archLoad() {
   try {
     const a = await invoke('arch_load'); if (!a) return;
@@ -565,9 +559,8 @@ class GraphView {
 
 const Ga = new GraphView($('#g-arch'), { editable: true });
 $('#fit').onclick = () => Ga.fit();
-const Gb = new GraphView($('#g-build'), { editable: false });
 Ga.onMove = (id, p) => invoke('arch_patch', { patches: [{ id, x: p.x, y: p.y }] }).then(a => { S.arch = a; }).catch(e => toast(String(e)));
-Ga.onSelect = Gb.onSelect = (id, el) => id ? showCard(id, el) : hideCard();
+Ga.onSelect = (id, el) => id ? showCard(id, el) : hideCard();
 
 // Nível "Sistema": agrupa os blocos por tipo (um bloco por camada).
 let level = 'modules';
@@ -590,76 +583,63 @@ function systemLevel(blocks, links) {
   for (const l of links) { const f = of.get(l.from), t = of.get(l.to); if (!f || !t || f === t) continue; const k = f + '>' + t; agg.set(k, { from: f, to: t, weight: (agg.get(k)?.weight || 0) + l.weight, status: 'implemented' }); }
   return [out, [...agg.values()]];
 }
-const liveBlocks = () => { const s = new Set(); for (const [p, f] of S.files) if (f.live || (S.agent === 'working' && S.turn.files.has(p) && Date.now() - f.at < 8000)) s.add(blockIdOf(p)); return s; };
-
 R.arch = () => {
+  render('archlist');
   const empty = !S.arch || !S.arch.blocks.length;
   $('#arch-empty').textContent = !S.root ? 'Abra um projeto para ver a arquitetura.' : empty ? 'Nenhum arquivo de código (JS/TS, Rust, Python) encontrado ainda.' : '';
   Ga.host.classList.toggle('hidden', empty); if (empty || S.view !== 'architecture') return;
   let blocks = S.arch.blocks.filter(b => b.status !== 'ignored'), links = S.arch.links;
   if (level === 'system') [blocks, links] = systemLevel(blocks, links);
-  const live = liveBlocks();
-  Ga.set(blocks, links, b => (b.members ? b.members.some(m => live.has(m)) : live.has(b.id)) ? 'building' : '');
-  const proposed = S.arch.blocks.filter(b => b.status === 'proposed');
-  const rv = $('#review'); rv.classList.toggle('hidden', !proposed.length);
-  rv.textContent = `${proposed.length} mudança${proposed.length > 1 ? 's' : ''} proposta${proposed.length > 1 ? 's' : ''} · revisar`;
+  const touched = S.turn.blocks;
+  Ga.set(blocks, links, b => (b.members ? b.members.some(m => touched.has(m)) : touched.has(b.id)) ? 'building' : '');
 };
+
+// ---------- sidebar direita: arquitetura em lista seca ----------
+// Atualiza só quando a arquitetura muda (abrir projeto, fim de cada resposta). Sem animação.
+const LAYERS = [['frontend', 'Frontend'], ['api', 'API'], ['auth', 'Autenticação'], ['backend', 'Backend'], ['module', 'Módulos'],
+  ['queue', 'Filas'], ['storage', 'Armazenamento'], ['database', 'Dados'], ['external', 'Serviços externos'], ['infra', 'Infra']];
+R.archlist = () => {
+  const box = $('#archlist'), bs = (S.arch?.blocks || []).filter(b => b.status !== 'ignored');
+  const proposed = bs.filter(b => b.status === 'proposed');
+  const rv = $('#review'); rv.classList.toggle('hidden', !proposed.length); rv.textContent = `${proposed.length} proposta${proposed.length > 1 ? 's' : ''}`;
+  if (!bs.length) { box.innerHTML = `<p class="muted">${S.root ? 'Nenhum código JS/TS, Rust ou Python ainda.' : 'Abra um projeto.'}</p>`; return; }
+  const touched = S.turn.blocks, links = S.arch.links;
+  box.innerHTML = LAYERS.map(([k, label]) => {
+    const group = bs.filter(b => b.kind === k); if (!group.length) return '';
+    return `<h6>${label}</h6>` + group.map(b => {
+      const uses = links.filter(l => l.from === b.id).length, slug = b.tech[0];
+      return `<button class="ab ${b.status}${touched.has(b.id) ? ' touched' : ''}" data-id="${esc(b.id)}" title="${esc(b.id)}">
+        ${slug ? `<span class="ico" style="--m:url(icons/${slug}.svg);background:${readable(COLORS[slug])}"></span>` : '<span class="ico-none"></span>'}
+        <span class="nm">${esc(b.name)}</span>${uses ? `<span class="muted">→ ${uses}</span>` : ''}${b.files.some(f => S.git?.files?.[f]) ? '<i class="gd"></i>' : ''}</button>`;
+    }).join('');
+  }).join('');
+};
+$('#archlist').addEventListener('click', e => { const b = e.target.closest('.ab'); if (b) showCard(b.dataset.id, b); });
 $('#review').onclick = () => {
   const proposed = S.arch.blocks.filter(b => b.status === 'proposed');
   const s = sheet(`<h3>Mudanças propostas na arquitetura</h3>
     <pre>${proposed.map(b => `+ ${esc(b.name)}  (${KIND[b.kind] || b.kind}${b.files.length ? ', ' + b.files.length + ' arquivos' : ', ainda sem arquivos'})`).join('\n')}</pre>
     <div class="decide-bar"><button class="btn ghost press" id="r-one">Revisar uma a uma</button><button class="btn primary press" id="r-all">Incorporar todas</button></div>`);
-  s.querySelector('#r-one').onclick = () => { closeOverlays(); Ga.select(proposed[0].id); };
+  s.querySelector('#r-one').onclick = () => { closeOverlays(); const el = document.querySelector(`.ab[data-id="${CSS.escape(proposed[0].id)}"]`); showCard(proposed[0].id, el); };
   s.querySelector('#r-all').onclick = async () => { closeOverlays(); S.arch = await invoke('arch_patch', { patches: proposed.map(b => ({ id: b.id, review: 'accept' })) }); render('arch'); };
 };
 
-// ---------- Building ----------
+// ---------- sidebar direita: o que está sendo construído (texto, sem grafo) ----------
 R.building = () => {
   const tn = S.turn, working = S.agent === 'working';
-  const has = tn.steps.length > 0 || tn.blocks.size > 0;
-  $('#s-building').classList.toggle('has', has);
+  const has = tn.steps.length > 0;
+  $('#rbuild').classList.toggle('hidden', !has && !working);
+  $('#rbuild-title').textContent = working ? 'Construindo' : 'Último pedido';
   const done = S.todos.filter(t => t.status === 'completed').length, doing = S.todos.find(t => t.status === 'in_progress');
   const running = tn.steps.findLast?.(s => s.status === 'running');
-  $('#task').textContent = doing?.active || doing?.content || running?.label || (working ? 'Pensando…' : has ? 'Concluído' : 'Nada sendo construído agora');
+  $('#task').textContent = (doing?.active || doing?.content || running?.label || (working ? 'Pensando…' : 'Concluído')) + (S.todos.length ? ` · ${done}/${S.todos.length}` : '');
   $('#thinking-text').textContent = working ? (doing?.active || running?.label || 'pensando…') : '';
-  const prog = $('#progress');
-  prog.className = 'progress' + (S.todos.length ? '' : working ? ' indeterminate' : ' off');
-  $('#prog').style.width = S.todos.length ? (done / S.todos.length * 100) + '%' : '';
-  $('#prog-label').textContent = S.todos.length ? `${done} de ${S.todos.length} etapas` : '';
-
-  $('#timeline').innerHTML = tn.steps.map(s => `<li class="${s.status === 'done' && s.failed ? 'failed' : s.status}">${s.status === 'running' ? '<i class="st"></i>' : s.failed ? '<i class="st fail"></i>' : '<i class="st ok"></i>'}${esc(s.label)}${s.n > 1 ? `<small>×${s.n}</small>` : ''}</li>`).join('');
-  const tl = $('#timeline'); tl.scrollLeft = tl.scrollWidth;
+  $('#timeline').innerHTML = tn.steps.slice(-8).map(s => `<li class="${s.status === 'done' && s.failed ? 'failed' : s.status}"><i class="st ${s.status === 'running' ? '' : s.failed ? 'fail' : 'ok'}"></i>${esc(s.label)}${s.n > 1 ? `<small>×${s.n}</small>` : ''}</li>`).join('');
   $('#deps').innerHTML = tn.deps.map(d => { const slug = depIcon(d.name); return `<span class="chip ${d.status}">${slug ? `<span class="ico" style="--m:url(icons/${slug}.svg);background:${COLORS[slug] || 'var(--fg-2)'}"></span>` : ''}${esc(d.name)}</span>`; }).join('');
-  $('#tests').innerHTML = tn.tests.map(t => `<span class="testi"><i class="st ${t.status === 'run' ? '' : t.status}"></i>${esc(t.cmd.length > 40 ? t.cmd.slice(0, 40) + '…' : t.cmd)}${t.note ? ` <small class="muted">${esc(t.note)}</small>` : ''}</span>`).join('');
-
-  if (!has || S.view !== 'building') return;
-  // Recorte da tarefa: blocos tocados neste turno + vizinhos (apagados) para dar contexto.
-  const archBlocks = new Map((S.arch?.blocks || []).map(b => [b.id, b]));
-  const scope = new Set([...tn.blocks, ...tn.added]);
-  const reads = new Set([...tn.reads].filter(id => !scope.has(id) && archBlocks.has(id)));
-  const blocks = [];
-  let ghostY = Math.max(0, ...[...archBlocks.values()].map(b => b.y)) + BH + 40;
-  for (const id of scope) {
-    const b = archBlocks.get(id) || { id, name: blockName(id), kind: kindOf(id), status: 'proposed', tech: [], files: [...tn.files.keys()].filter(p => moduleOf(p) === id), x: 0, y: (ghostY += BH + 30) };
-    blocks.push(b);
-  }
-  for (const id of reads) blocks.push(archBlocks.get(id));
-  const note = $('#build-note');
-  note.classList.toggle('hidden', blocks.length > 0);
-  note.textContent = blocks.length ? '' : tn.nreads
-    ? `Este pedido ainda não tocou em código: o agente leu ${tn.nreads} arquivo${tn.nreads > 1 ? 's' : ''} fora dos blocos da arquitetura.`
-    : 'Este pedido ainda não tocou em código.';
-  const links = (S.arch?.links || []).filter(l => scope.has(l.from) || scope.has(l.to));
-  for (const l of links) for (const id of [l.from, l.to]) if (!scope.has(id) && archBlocks.has(id) && !blocks.some(b => b.id === id)) blocks.push(archBlocks.get(id));
-  const live = liveBlocks();
-  // Reenquadra quando o recorte muda ou quando um bloco ganha a posição definitiva da arquitetura.
-  const key = blocks.filter(b => scope.has(b.id) || reads.has(b.id)).map(b => `${b.id}@${b.x},${b.y}`).sort().join();
-  if (Gb.scopeKey !== key) { Gb.scopeKey = key; Gb.fitted = false; }
-  Gb.set(blocks, links, x => x.id ? (scope.has(x.id) ? (live.has(x.id) ? 'building' : 'done') : reads.has(x.id) ? 'reading' : 'faded') : (scope.has(x.from) && scope.has(x.to) ? '' : 'faded'));
+  $('#tests').innerHTML = tn.tests.map(t => `<span class="testi"><i class="st ${t.status === 'run' ? '' : t.status}"></i>${esc(t.cmd.length > 34 ? t.cmd.slice(0, 34) + '…' : t.cmd)}${t.note ? ` <small class="muted">${esc(t.note)}</small>` : ''}</span>`).join('');
 };
 const DEP_ICON = { next: 'nextdotjs', vue: 'vuedotjs', '@neondatabase/serverless': 'postgresql', pg: 'postgresql', postgres: 'postgresql', sqlx: 'postgresql', '@supabase/supabase-js': 'supabase', '@prisma/client': 'prisma', 'drizzle-orm': 'drizzle', '@tauri-apps/api': 'tauri', tauri: 'tauri', 'better-sqlite3': 'sqlite', rusqlite: 'sqlite', redis: 'redis', ioredis: 'redis', mongodb: 'mongodb', mongoose: 'mongodb', wrangler: 'cloudflare', '@anthropic-ai/sdk': 'anthropic', anthropic: 'anthropic' };
 const depIcon = n => DEP_ICON[n] || (COLORS[n] ? n : COLORS[n.replace(/[^a-z0-9]/g, '')] ? n.replace(/[^a-z0-9]/g, '') : null);
-setInterval(() => { if (S.agent === 'working' || [...S.files.values()].some(f => f.live)) { render('arch', 'building'); litOrbs(); } }, 2500);
 
 // ---------- popover do bloco ----------
 function hideCard() { $('#ncard').classList.add('hidden'); }
@@ -691,14 +671,17 @@ function showCard(id, el) {
     ${b.history?.length ? `<div><h4>Histórico</h4><ul>${b.history.slice(-6).reverse().map(n => `<li><span>${esc(n.text)}</span><span class="muted">${ago(n.at)}</span></li>`).join('')}</ul></div>` : ''}
     ${b.status === 'proposed' ? '<div class="decide-bar"><button class="btn ghost press" data-review="ignore">Ignorar</button><button class="btn primary press" data-review="accept">Incorporar</button></div>' : ''}`;
   card.classList.remove('hidden');
-  // Posiciona ao lado do bloco, dentro da área central.
-  const area = $('.states').getBoundingClientRect(), r = el?.getBoundingClientRect();
+  // Ao lado do elemento clicado (lista da direita ou bloco do mapa), dentro da janela.
+  const r = el?.getBoundingClientRect();
   if (r) {
-    let x = r.right - area.left + 12, y = r.top - area.top;
-    if (x + 340 > area.width) x = r.left - area.left - 342;
-    card.style.left = Math.max(12, x) + 'px'; card.style.top = Math.max(8, Math.min(y, area.height - card.offsetHeight - 120)) + 'px';
+    let x = r.left - 342; if (x < 12) x = r.right + 12;
+    card.style.left = Math.min(x, innerWidth - 342) + 'px';
+    card.style.top = Math.max(8, Math.min(r.top, innerHeight - card.offsetHeight - 12)) + 'px';
   }
-  card.querySelectorAll('[data-go]').forEach(x => x.onclick = () => { const g = S.view === 'building' ? Gb : Ga; if (g.nodes.has(x.dataset.go)) g.select(x.dataset.go); });
+  card.querySelectorAll('[data-go]').forEach(x => x.onclick = () => {
+    const row = document.querySelector(`.ab[data-id="${CSS.escape(x.dataset.go)}"]`);
+    if (S.view === 'architecture' && Ga.nodes.has(x.dataset.go)) Ga.select(x.dataset.go); else showCard(x.dataset.go, row);
+  });
   const resp = card.querySelector('#resp');
   if (resp) resp.onchange = () => invoke('arch_patch', { patches: [{ id, responsibility: resp.value }] }).then(a => S.arch = a);
   const d = card.querySelector('#describe');
@@ -754,12 +737,12 @@ R.decision = () => {
     (S.turn.decisionNotes ||= []).push(notes); // gravada nos blocos do turno quando ele terminar
     invoke('agent_decide', { decision: { request_id: d.req.request_id, allow: true, updated_input: { ...d.req.input, answers } } }).catch(e => toast(String(e)));
     S.decisions.shift(); render('decision');
-    if (!S.decisions.length) go(S.agent === 'working' && !S.dismissed ? 'building' : 'none', false);
+    if (!S.decisions.length) go('none', false);
   };
   $('#d-deny').onclick = () => {
     invoke('agent_decide', { decision: { request_id: d.req.request_id, allow: false, message: 'O usuário preferiu que você decida com base no seu melhor julgamento. Explique a escolha.' } });
     S.decisions.shift(); render('decision');
-    if (!S.decisions.length) go(S.agent === 'working' && !S.dismissed ? 'building' : 'none', false);
+    if (!S.decisions.length) go('none', false);
   };
 };
 
